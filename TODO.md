@@ -59,6 +59,23 @@ strip = true
 
 ## Low Priority / Future
 
+### [ ] 24. ANTLR compatibility Phase 2 — generated-lexer engine
+- `gen_lexer_match_fn` (all targets) only correctly handles single-element rules; sequences, multi-alternative rules, `Optional`/`ZeroOrMore` blocks, fragment `RuleRef`s, and `Not` elements fall through to a consume-all stub. Real grammars (JSON `STRING`, `NUMBER`, Java8/CSharp lexers) compile but tokenize wrong.
+- Needed: per-element matcher codegen with pos save/restore, fragment inlining, `~`/range/charset semantics, and ANTLR dispatch rules (longest match, then rule order). Modes/commands (`pushMode`, `type`, `channel`) need runtime support beyond Rust's current partial coverage.
+- Success criterion: generated Rust lexer for `json/JSON.g4` round-trips real JSON documents (strings with escapes, nested obj/array, numbers, literals, whitespace skip).
+
+### [ ] 25. ANTLR compatibility Phase 2 — `tokenVocab`/`import` merging
+- `import` and `tokenVocab` are parsed but not merged. Parser grammars (`Java8Parser.g4`, `Python3Parser.g4`, `CPP14Parser.g4`) reference token types defined in a sibling lexer grammar; generated parsers currently lack those token kinds entirely.
+- Needed: load referenced `.g4`/`.tokens` files, merge lexer rules + implicit tokens into `ProcessedGrammar`, dedupe by name, surface unresolved references as diagnostics.
+
+### [ ] 26. ANTLR compatibility Phase 2 — parser dispatch parity
+- Alternatives sharing a common first token (`'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels (Go/Java/C/C++) or unreachable patterns (Rust). Needs prefix merging or bounded backtracking (save/restore `pos` around alternative attempts).
+- `RuleRef`-first alternatives: Rust emits `is_{rule}_first()` guards (added in item 23); Go/TS/Java/C/C++ still emit catch-all `default:` arms → multiple defaults (compile errors) or shadowed arms. Port the FIRST-set guard approach to remaining targets.
+- ANTLR longest-match/ALL(*) disambiguation and semantic predicate enforcement remain deferred (see brainstorming).
+
+### [ ] 27. ANTLR compatibility Phase 3 — API-compatible output
+- ANTLR generates `Lexer`/`Parser` base-class APIs with `getTokenStream`, visitor contexts, error listeners, etc. Decide which surface pargen targets: drop-in `.g4` → ANTLR-runtime-compatible code is likely out of scope; a documented "pargen runtime API" per language is the realistic goal.
+
 ### [x] 11. MCP Server Integration
 - Added `rmcp` + `tokio` + `schemars` dependencies
 - Created `src/mcp.rs` with 5 tools:
@@ -147,6 +164,22 @@ strip = true
   - `parse_grammar_source_scaling_n64`: ~11.3 µs (synthetic N=64 implicit-token grammar)
 - 3 smoke tests in `tests/bench_smoke.rs` exercise the same public API the benches call. Run via `cargo test --test bench_smoke`; the benchmark harness itself is invoked via `cargo bench`.
 
+### [x] 22. Dependency & binary footprint reduction
+- `tokio` features narrowed from `"full"` to `["macros", "rt"]` — drops `net`, `fs`, `process`, `signal`, `mio`, `socket2`, `signal-hook-registry`, `parking_lot` (the MCP server only uses stdio transport; `sync`/`time`/`io-util`/`io-std` come via `rmcp`'s own tokio requirements).
+- `pargen-mcp` switched to `#[tokio::main(flavor = "current_thread")]` — no `rt-multi-thread` needed for a single-connection stdio server.
+- Unique normal deps: **103 → 95**. Release binaries: `pargen-mcp` 1,826,880 → 1,727,120 B (~5.5% smaller); `pargen` unchanged at 1,594,272 B (its binary never linked the MCP/tokio code paths — linker GC already stripped them).
+- Attempted `rmcp` `default-features = false` to drop `base64`; failed — rmcp 0.12 uses `base64` unconditionally in `model/prompt.rs` despite making it optional. Kept defaults; noted in `Cargo.toml` comment.
+- Verified: `cargo test` 175/175 green; `pargen-mcp` initialize handshake over stdio works (behavior parity with baseline confirmed for tool calls).
+
+### [x] 23. ANTLR4 `.g4` front-end compatibility (Phase 1 — parse real grammars)
+- Built a corpus from grammars-v4 (`JSON.g4`, `Java8Lexer/Parser`, `CPP14Lexer/Parser`, `CSharpLexer`, `Python3Lexer/Parser` — ~5,600 lines) and drove parse errors from **578 → 0** across all files (strict + recovery paths).
+- Lexer (`src/grammar/lexer.rs`): char ranges `'a'..'z'` (`DotDot`), set complement `~[...]`/`~"..."`, `\p{...}`/`\uXXXX`/`\f`/`\b` escapes in charsets and string literals, `options {}`/`channels {}`/`tokens {}` blocks (brace-after-keyword no longer slurped as `Action`), whitespace preserved inside `[...]` (it's a set member), lexer commands incl. `mode(...)`/`pushMode`/`popMode`/`type(...)`, reluctant `*?`/`+?`/`??` suffixes, embedded actions/predicates in lexer alternatives.
+- Parser (`src/grammar/parser.rs`): `~` operands for `[set]`/`'lit'`/`(...)`, suffix quantifiers on parser-rule atoms, `mode(...)` command name, `CharSetDef.properties` for `\p{...}`.
+- AST (`src/grammar/ast.rs`): `CharSetDef` gained `properties`; `lexer_modes()` dedups explicit `mode DEFAULT_MODE;` (C#-style grammars).
+- Codegen fixes uncovered by real grammars (all targets): implicit-token names that start with a digit (`'0'`→`T0`) or contain non-ASCII now sanitize to valid identifiers; `TokenRef("EOF")` maps to each target's EOF variant via `eof_aware_token`; implicit-token matchers now use the **real literal** (`ProcessedGrammar::implicit_literals`) instead of the broken `token_name_to_literal*` reverse-mapping (which produced e.g. `"lbrace"` for `'{'` — a silent correctness bug in every target); duplicate implicit tokens deduped; Go `case` keyword added to switch arms, skip rules dispatched (not appended), unused-var errors fixed; Rust `is_{rule}_first()` FIRST-set predicates are now emitted (previously referenced but undefined → compile error for `RuleRef`-first alternatives); treesitter implicit tokens emit the literal, not the name.
+- Verified: `cargo test` 200/200 green; generated **Rust** for JSON/Java8Lexer/CPP14Lexer/CSharpLexer/Python3Lexer all compile; snapshots refreshed (`'HELLO'`→`'hello'` captured the literal bug).
+- Known remaining gaps → Phase 2/3 items below (lexer rule sequences, tokenVocab merge, common-prefix alternatives, non-Rust `RuleRef`-first dispatch).
+
 ### Full Item Index
 
 - [x] 1. Upgrade to Rust Edition 2024
@@ -169,15 +202,20 @@ strip = true
 - [x] 18. Semantic Predicate Detection (reporting-only). Added `Grammar::predicates() -> Vec<PredicateInfo>` (recursive walk through nested groups), `PredicateInfo { rule_name, alternative_index, element_index, source }` re-exported from `lib.rs`. CLI `check` prints `Semantic predicates: N` followed by per-predicate details. MCP `get_grammar_info` returns `predicates` array. No codegen changes — predicates remain no-ops at runtime. 7 new tests (4 inline in `src/grammar/ast.rs` + 3 integration covering top-level, nested-in-group, multi-alternative, no-predicate, and serde round-trip).
 - [x] 19. Rust Lexer Codegen: Fix Undefined `RANGES` / `char_in_ranges` References. Pre-existing bug from MEMORY.md. Generated lexers for grammars with charset rules (`[a-z]+`, `[\t\n]+`, etc.) emitted references to `Self::char_in_ranges` and `&RANGES` — neither of which was ever defined. Replaced with inline range checks via new `charset_match_expr` helper. 3 regression tests + snapshot refresh.
 - [x] 20. Lexer Channel Detection (reporting-only). Added `Grammar::channels() -> Vec<ChannelInfo>` plus `ChannelInfo { name, assigned_rules: Vec<String> }`. Surfaces both declared (`channels { HIDDEN }`) and implicitly-referenced channels in `-> channel(NAME)` order. CLI `check` prints `Lexer channels: N (routing not emitted by codegen yet)` plus per-channel rule list. MCP `get_grammar_info` adds `channels` array. 9 new tests (6 inline in `src/grammar/ast.rs` + 3 integration) covering declared-only, implicit-only, declared+implicit, multiple-rules-to-one-channel, ordering, and serde round-trip. Discovered that the strict lexer still slurps `{ HIDDEN }` as a single Action token (a pre-existing limitation blocking `channels { ... }` declaration parsing); integration test uses `parse_grammar_source_detailed` for the recovery path and demonstrates the implicit-channel fallback.
+- [x] 21. Criterion Benchmarks (baseline). 4 criterion targets in `benches/parser_codegen.rs`; smoke tests in `tests/bench_smoke.rs`. Baseline: strict parse ~4.2 µs, recovery ~4.1 µs, Rust codegen pipeline ~260 µs, scaling N=64 ~11.3 µs.
+- [x] 22. Dependency footprint: `tokio` narrowed from `"full"` to `["macros", "rt"]`, `pargen-mcp` on `current_thread` runtime. 103 → 95 unique normal deps; `pargen-mcp` release binary 1.83 → 1.73 MB (`pargen` unchanged — MCP code was already linker-stripped).
+- [x] 23. ANTLR4 `.g4` front-end compatibility (Phase 1): real grammars-v4 corpus parses with 0 errors (was 578); lexer/parser accept char ranges, set complement, `\p{...}`, options/channels/tokens blocks, lexer commands, reluctant suffixes; codegen fixes for implicit-token naming/literals, `EOF` refs, `is_*_first` predicates, Go switch arms, mode dedup. 200 tests.
 
-**Test Summary**: 175 tests passing
-- 31 lexer unit tests (includes 1 proptest property + 4 recovery)
-- 39 parser unit tests (includes 5 recovery + 5 mode parsing)
+**Test Summary**: 200 tests passing
+- 35 lexer unit tests (includes 1 proptest property + 4 recovery)
+- 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
+- 3 first/follow unit tests (implicit-token name sanitization)
 - 20 core error unit tests
-- 10 ast unit tests (predicate + channel detection coverage)
-- 36 integration tests (end-to-end CLI/MCP/public-API coverage)
+- 11 ast unit tests (predicate + channel detection + mode dedup coverage)
+- 38 integration tests (end-to-end CLI/MCP/public-API coverage + ANTLR4-compat grammar)
 - 29 codegen tests (structure assertions + 8 insta snapshots + mode codegen + visitor/listener + charset regression)
+- 3 bench smoke tests
 
 ---
 
@@ -218,7 +256,7 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 
 ### Medium Value
 
-- [ ] **Grammar import resolution** — ANTLR `import` and `tokenVocab` are parsed but not merged. Blocks composing grammars from libraries.
+- [ ] **Grammar import resolution** — ANTLR `import` and `tokenVocab` are parsed but not merged (now tracked as item 25). Blocks composing grammars from libraries.
 - [ ] **Channel support in generated lexers** — Reporting-only done (grammar-level detection in `Grammar::channels()` + CLI/MCP surfacing). Full routing (per-channel token filtering, parser-side channel awareness) still deferred — invasive across all 8 targets or at least the typed-CST Rust target.
 - [ ] **Benchmarks with `criterion`** — Initial baseline done (4 criterion targets in `benches/parser_codegen.rs`). Re-run with hand-written parsers (or `pest`/`lalrpop` references) for competitive numbers; add memory benches; expand to all 8 codegen targets, not just Rust.
 - [ ] **WASM codegen target** — Enable browser-based grammar playgrounds (competitive with Ohm.js / Peggy).

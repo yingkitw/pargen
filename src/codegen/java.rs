@@ -189,8 +189,8 @@ fn gen_lexer_inner(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
         gen_lexer_match_fn(w, name, rule);
     }
 
-    for implicit in &pg.implicit_tokens {
-        gen_implicit_match_fn(w, name, implicit);
+    for (tok_name, lit) in &pg.implicit_literals {
+        gen_implicit_match_fn(w, name, tok_name, lit);
     }
 
     w.dedent();
@@ -261,10 +261,9 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.blank();
 }
 
-fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str) {
+fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str, lit: &str) {
     let method = format!("tryMatch{}", token_name);
-    let lit = token_name_to_literal_java(token_name);
-    let escaped = escape_string(&lit);
+    let escaped = escape_string(lit);
 
     w.line(&format!("private {}Token {}() {{", name, method));
     w.indent();
@@ -283,18 +282,6 @@ fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str
     w.dedent();
     w.line("}");
     w.blank();
-}
-
-fn token_name_to_literal_java(name: &str) -> String {
-    let mut result = String::new();
-    for c in name.chars() {
-        if c.is_ascii_uppercase() {
-            result.push(c.to_ascii_lowercase());
-        } else {
-            result.push(c);
-        }
-    }
-    result
 }
 
 fn gen_node_class(w: &mut super::CodeWriter, name: &str, _pg: &ProcessedGrammar) {

@@ -1,12 +1,14 @@
 [package]
 name = "pargen"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2024"
 description = "A parser generator using ANTLR grammar syntax, outputting to Rust, Go, TypeScript, Python, Java, C, C++, and Tree-sitter"
 license = "Apache-2.0"
 repository = "https://github.com/yingkitw/pargen"
 homepage = "https://github.com/yingkitw/pargen"
 documentation = "https://docs.rs/pargen"
+keywords = ["parser", "grammar", "antlr", "code-generation"]
+categories = ["development-tools::build-utils", "parsing"]
 
 [[bin]]
 name = "pargen"
@@ -24,9 +26,10 @@ harness = false
 clap = { version = "4", features = ["derive"] }
 anyhow = "1"
 
-# MCP server
+# MCP server (rmcp 0.12 requires its default "base64" feature — used unconditionally in model/prompt.rs)
 rmcp = { version = "0.12", features = ["server", "macros", "transport-io"] }
-tokio = { version = "1.0", features = ["full"] }
+# rmcp supplies tokio sync/time/io-util/io-std; we only need macros + rt for #[tokio::main]
+tokio = { version = "1.0", features = ["macros", "rt"] }
 schemars = { version = "1.0", features = ["derive"] }
 
 # Serialization

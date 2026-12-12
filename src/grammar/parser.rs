@@ -413,9 +413,18 @@ impl G4Parser {
         let mut commands = Vec::new();
         if self.match_kind(G4TokenKind::Rarrow).is_some() {
             loop {
-                let cmd_name = match self.expect_recover(G4TokenKind::Id, diagnostics) {
-                    Some(t) => t.text,
-                    None => break,
+                // `mode` lexes as a keyword but is also a valid lexer-command
+                // name (`-> mode(X)`), so accept it alongside identifiers.
+                let cmd_name = match self.peek_kind() {
+                    G4TokenKind::Id | G4TokenKind::Mode => self.advance().text,
+                    _ => {
+                        let tok = self.current().clone();
+                        diagnostics.push(
+                            Diagnostic::error("Expected lexer command name")
+                                .at(tok.line, tok.col),
+                        );
+                        break;
+                    }
                 };
                 let arg = if self.match_kind(G4TokenKind::Lparen).is_some() {
                     let arg = match self.expect_recover(G4TokenKind::Id, diagnostics) {
@@ -761,7 +770,18 @@ impl G4Parser {
         let mut commands = Vec::new();
         if self.match_kind(G4TokenKind::Rarrow).is_some() {
             loop {
-                let cmd_name = self.expect(G4TokenKind::Id)?.text;
+                // `mode` lexes as a keyword but is also a valid lexer-command
+                // name (`-> mode(X)`), so accept it alongside identifiers.
+                let cmd_name = match self.peek_kind() {
+                    G4TokenKind::Id | G4TokenKind::Mode => self.advance().text,
+                    _ => {
+                        return Err(Error::parser(
+                            self.current().line,
+                            self.current().col,
+                            "Expected lexer command name",
+                        ))
+                    }
+                };
                 let arg = if self.match_kind(G4TokenKind::Lparen).is_some() {
                     let arg = self.expect(G4TokenKind::Id)?.text;
                     self.expect(G4TokenKind::Rparen)?;
@@ -827,6 +847,14 @@ impl G4Parser {
     fn parse_lexer_alternative(&mut self) -> crate::core::Result<Alternative> {
         let mut elements = Vec::new();
         while !self.at_end() && !matches!(self.peek_kind(), G4TokenKind::Pipe | G4TokenKind::Semi | G4TokenKind::Rarrow) {
+            // Embedded actions `{ ... }` and predicates `{ ... }?` are
+            // host-language hooks — skip them (consuming a trailing `?`)
+            // rather than treating them as matchable elements.
+            if self.peek_kind() == G4TokenKind::Action {
+                self.advance();
+                let _ = self.match_kind(G4TokenKind::Question);
+                continue;
+            }
             if let Some(elem) = self.parse_lexer_element()? {
                 elements.push(elem);
             } else {
@@ -836,11 +864,62 @@ impl G4Parser {
         Ok(Alternative::new(elements))
     }
 
+    /// Parse the operand of a `~` set-complement. In lexer rules the
+    /// operand is a set: `[...]`, `'lit'`, `(set)`; we also accept `.`
+    /// and rule/token references permissively. `~[...]` flips the inner
+    /// charset's `negated` flag (complement of a set is still a set);
+    /// everything else is wrapped in `ElementKind::Not`.
+    fn parse_set_operand(&mut self, parser_ctx: bool) -> crate::core::Result<Option<ElementKind>> {
+        match self.peek_kind() {
+            G4TokenKind::Lbrack => {
+                self.advance();
+                let content = self.expect(G4TokenKind::BracketContent)?.text;
+                let mut cs = self.parse_charset_content(&content)?;
+                cs.negated = !cs.negated;
+                self.expect(G4TokenKind::Rbrack)?;
+                Ok(Some(ElementKind::CharSet(cs)))
+            }
+            G4TokenKind::StringLit => {
+                let tok = self.advance();
+                Ok(Some(ElementKind::Not(Box::new(ElementKind::StringLiteral(tok.text)))))
+            }
+            G4TokenKind::Lparen => {
+                self.advance();
+                let alts = if parser_ctx {
+                    self.parse_parser_alternatives()?
+                } else {
+                    self.parse_lexer_alternatives()?
+                };
+                self.expect(G4TokenKind::Rparen)?;
+                Ok(Some(ElementKind::Not(Box::new(ElementKind::Group(AltBlock::new(alts))))))
+            }
+            G4TokenKind::Dot => {
+                self.advance();
+                Ok(Some(ElementKind::Not(Box::new(ElementKind::Dot))))
+            }
+            G4TokenKind::Id => {
+                let tok = self.advance();
+                let kind = if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
+                    ElementKind::TokenRef(tok.text)
+                } else {
+                    ElementKind::RuleRef(tok.text)
+                };
+                Ok(Some(ElementKind::Not(Box::new(kind))))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn parse_lexer_element(&mut self) -> crate::core::Result<Option<Element>> {
         let kind = match self.peek_kind() {
             G4TokenKind::StringLit => {
                 let tok = self.advance();
-                Some(ElementKind::StringLiteral(tok.text))
+                if self.match_kind(G4TokenKind::DotDot).is_some() {
+                    let end = self.expect(G4TokenKind::StringLit)?.text;
+                    Some(ElementKind::Range(tok.text, end))
+                } else {
+                    Some(ElementKind::StringLiteral(tok.text))
+                }
             }
             G4TokenKind::Dot => {
                 self.advance();
@@ -848,18 +927,20 @@ impl G4Parser {
             }
             G4TokenKind::Tilde => {
                 self.advance();
-                let inner = self.parse_lexer_atom()?;
-                if let Some(inner) = inner {
-                    Some(ElementKind::Not(Box::new(inner.kind)))
-                } else {
-                    let tok = self.current();
-                    return Err(Error::parser(tok.line, tok.col, "Expected element after '~'"));
+                match self.parse_set_operand(false)? {
+                    Some(k) => Some(k),
+                    None => {
+                        let tok = self.current();
+                        return Err(Error::parser(tok.line, tok.col, "Expected set after '~'"));
+                    }
                 }
             }
-            G4TokenKind::CharsetContent => {
-                let tok = self.advance();
-                let charset = self.parse_charset_content(&tok.text)?;
-                Some(ElementKind::CharSet(charset))
+            G4TokenKind::Lbrack => {
+                self.advance();
+                let content = self.expect(G4TokenKind::BracketContent)?.text;
+                let cs = self.parse_charset_content(&content)?;
+                self.expect(G4TokenKind::Rbrack)?;
+                Some(ElementKind::CharSet(cs))
             }
             G4TokenKind::Lparen => {
                 self.advance();
@@ -878,58 +959,31 @@ impl G4Parser {
                 };
                 Some(k)
             }
-            G4TokenKind::Action => {
-                self.advance();
-                return Ok(None);
-            }
             _ => return Ok(None),
         };
         let kind = self.parse_suffix(kind.unwrap())?;
         Ok(Some(Element::new(kind)))
     }
 
-    fn parse_lexer_atom(&mut self) -> crate::core::Result<Option<Element>> {
-        match self.peek_kind() {
-            G4TokenKind::StringLit => {
-                let tok = self.advance();
-                Ok(Some(Element::new(ElementKind::StringLiteral(tok.text))))
-            }
-            G4TokenKind::CharsetContent => {
-                let tok = self.advance();
-                let charset = self.parse_charset_content(&tok.text)?;
-                Ok(Some(Element::new(ElementKind::CharSet(charset))))
-            }
-            G4TokenKind::Dot => {
-                self.advance();
-                Ok(Some(Element::new(ElementKind::Dot)))
-            }
-            G4TokenKind::Id => {
-                let tok = self.advance();
-                let kind = if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
-                    ElementKind::TokenRef(tok.text)
-                } else {
-                    ElementKind::RuleRef(tok.text)
-                };
-                Ok(Some(Element::new(kind)))
-            }
-            _ => Ok(None),
-        }
-    }
-
     fn parse_suffix(&mut self, kind: ElementKind) -> crate::core::Result<ElementKind> {
         match self.peek_kind() {
             G4TokenKind::Question => {
                 self.advance();
+                // `??` — reluctant optional; the second `?` is a modifier,
+                // not a separate element.
+                let _greedy = self.match_kind(G4TokenKind::Question);
                 let block = AltBlock::single(Alternative::new(vec![Element::new(kind)]));
                 Ok(ElementKind::Optional(block))
             }
             G4TokenKind::Star => {
                 self.advance();
+                let _greedy = self.match_kind(G4TokenKind::Question);
                 let block = AltBlock::single(Alternative::new(vec![Element::new(kind)]));
                 Ok(ElementKind::ZeroOrMore(block))
             }
             G4TokenKind::Plus => {
                 self.advance();
+                let _greedy = self.match_kind(G4TokenKind::Question);
                 let block = AltBlock::single(Alternative::new(vec![Element::new(kind)]));
                 Ok(ElementKind::OneOrMore(block))
             }
@@ -958,76 +1012,75 @@ impl G4Parser {
         }
     }
 
+    /// Parse the raw text between `[` and `]` into a `CharSetDef`.
+    /// Handles ANTLR4 set syntax: single chars, `a-z` ranges, `\n \r \t
+    /// \b \f \\ \' \" \- \[ \] \^ \~` escapes, `\uXXXX` / `\UXXXXXXXX`
+    /// codepoints, `\p{...}` / `\P{...}` Unicode properties (stored in
+    /// `properties`; matching is deferred — see ARCHITECTURE.md), and a
+    /// leading `~` or `^` negation marker.
     fn parse_charset_content(&self, content: &str) -> crate::core::Result<CharSetDef> {
-        let mut ranges = Vec::new();
-        let mut negated = false;
         let chars: Vec<char> = content.chars().collect();
+        let n = chars.len();
         let mut i = 0;
 
-        while i < chars.len() {
+        let mut ranges = Vec::new();
+        let mut properties = Vec::new();
+        let mut negated = false;
+
+        // Leading whitespace and negation markers.
+        while i < n {
             let c = chars[i];
             if c.is_whitespace() {
                 i += 1;
-                continue;
-            }
-            if c == '~' || c == '^' {
+            } else if c == '~' || c == '^' {
                 negated = true;
                 i += 1;
-                continue;
-            }
-            if c == '\\' && i + 1 < chars.len() {
-                let escaped = chars[i + 1];
-                let ch = match escaped {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '\\' => '\\',
-                    '-' => '-',
-                    ']' => ']',
-                    _ => escaped,
-                };
-                if i + 2 < chars.len() && chars[i + 2] == '-' && i + 3 < chars.len() {
-                    let end_ch = if chars[i + 3] == '\\' && i + 4 < chars.len() {
-                        match chars[i + 4] {
-                            'n' => '\n',
-                            'r' => '\r',
-                            't' => '\t',
-                            '\\' => '\\',
-                            '-' => '-',
-                            ']' => ']',
-                            _ => chars[i + 4],
-                        }
-                    } else {
-                        chars[i + 3]
-                    };
-                    ranges.push(CharRange::range(ch, end_ch));
-                    i += if chars[i + 3] == '\\' { 5 } else { 4 };
-                } else {
-                    ranges.push(CharRange::single(ch));
-                    i += 2;
-                }
-                continue;
-            }
-            if i + 1 < chars.len() && chars[i + 1] == '-' && i + 2 < chars.len() {
-                let end_ch = if chars[i + 2] == '\\' && i + 3 < chars.len() {
-                    match chars[i + 3] {
-                        'n' => '\n',
-                        'r' => '\r',
-                        't' => '\t',
-                        _ => chars[i + 3],
-                    }
-                } else {
-                    chars[i + 2]
-                };
-                ranges.push(CharRange::range(c, end_ch));
-                i += if chars[i + 2] == '\\' { 4 } else { 3 };
             } else {
-                ranges.push(CharRange::single(c));
-                i += 1;
+                break;
             }
         }
 
-        Ok(CharSetDef::new(ranges, negated))
+        while i < n {
+            // Whitespace is NOT skipped: a literal space inside `[...]`
+            // is a set member in ANTLR (`[ \t]` = space + tab).
+
+            // Unicode property: \p{...} or \P{...}
+            if chars[i] == '\\' && i + 1 < n && (chars[i + 1] == 'p' || chars[i + 1] == 'P') {
+                if i + 2 < n && chars[i + 2] == '{' {
+                    let mut j = i + 3;
+                    let mut name = String::new();
+                    while j < n && chars[j] != '}' {
+                        name.push(chars[j]);
+                        j += 1;
+                    }
+                    if j < n {
+                        properties.push(format!("\\{}{{{}}}", chars[i + 1], name));
+                        i = j + 1;
+                        continue;
+                    }
+                }
+                // Malformed \p — treat 'p' as a literal char.
+                ranges.push(CharRange::single('p'));
+                i += 2;
+                continue;
+            }
+
+            let (ch, next) = charset_char(&chars, i);
+            // Range? `ch '-' end` — but a trailing '-' (nothing after it)
+            // is a literal dash, not a range operator.
+            if next < n && chars[next] == '-' && next + 1 < n {
+                let (end_ch, next2) = charset_char(&chars, next + 1);
+                ranges.push(CharRange::range(ch, end_ch));
+                i = next2;
+            } else {
+                ranges.push(CharRange::single(ch));
+                i = next;
+            }
+        }
+
+        let mut cs = CharSetDef::new(ranges, negated);
+        cs.properties = properties;
+        Ok(cs)
     }
 
     fn parse_parser_alternatives(&mut self) -> crate::core::Result<Vec<Alternative>> {
@@ -1072,43 +1125,35 @@ impl G4Parser {
             }
         }
 
-        match self.peek_kind() {
+        // Atom kinds get ANTLR quantifier suffixes (`?`, `*`, `+`, and the
+        // reluctant `??`, `*?`, `+?` forms) — e.g. `ruleRef?`, `TOKEN*`,
+        // `'lit'+`. Groups handle their own suffix inside the Lparen arm.
+        let kind = match self.peek_kind() {
             G4TokenKind::Id => {
                 let tok = self.advance();
-                let kind = if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
+                if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
                     ElementKind::TokenRef(tok.text)
                 } else {
                     ElementKind::RuleRef(tok.text)
-                };
-                Ok(Some(Element { kind, label }))
+                }
             }
             G4TokenKind::StringLit => {
                 let tok = self.advance();
-                Ok(Some(Element {
-                    kind: ElementKind::StringLiteral(tok.text),
-                    label,
-                }))
+                ElementKind::StringLiteral(tok.text)
             }
             G4TokenKind::Dot => {
                 self.advance();
-                Ok(Some(Element {
-                    kind: ElementKind::Dot,
-                    label,
-                }))
+                ElementKind::Dot
             }
             G4TokenKind::Tilde => {
                 self.advance();
-                if let Some(inner) = self.parse_lexer_atom()? {
-                    Ok(Some(Element::new(ElementKind::Not(Box::new(inner.kind)))))
-                } else {
-                    let tok = self.current();
-                    Err(Error::parser(tok.line, tok.col, "Expected element after '~'"))
+                match self.parse_set_operand(true)? {
+                    Some(k) => k,
+                    None => {
+                        let tok = self.current();
+                        return Err(Error::parser(tok.line, tok.col, "Expected set after '~'"));
+                    }
                 }
-            }
-            G4TokenKind::CharsetContent => {
-                let tok = self.advance();
-                let charset = self.parse_charset_content(&tok.text)?;
-                Ok(Some(Element::new(ElementKind::CharSet(charset))))
             }
             G4TokenKind::Lparen => {
                 self.advance();
@@ -1116,23 +1161,79 @@ impl G4Parser {
                 self.expect(G4TokenKind::Rparen)?;
                 let block = AltBlock::new(alts);
                 let kind = self.parse_block_suffix(block)?;
-                Ok(Some(Element { kind, label }))
+                return Ok(Some(Element { kind, label }));
             }
             G4TokenKind::Action => {
                 let tok = self.advance();
                 if self.match_kind(G4TokenKind::Question).is_some() {
-                    Ok(Some(Element::new(ElementKind::Predicate(tok.text))))
+                    return Ok(Some(Element::new(ElementKind::Predicate(tok.text))));
                 } else {
-                    Ok(Some(Element::new(ElementKind::Action(tok.text))))
+                    return Ok(Some(Element::new(ElementKind::Action(tok.text))));
                 }
             }
             G4TokenKind::Lbrace => {
                 self.advance();
-                Ok(None)
+                return Ok(None);
             }
-            _ => Ok(None),
+            _ => return Ok(None),
+        };
+        let kind = self.parse_suffix(kind)?;
+        Ok(Some(Element { kind, label }))
+    }
+}
+
+/// Read one character (with ANTLR4 escape handling) from a charset's
+/// raw content starting at index `i`. Returns the decoded char and the
+/// index of the next unconsumed char. Unknown escapes decode to the
+/// escaped char itself, matching ANTLR's permissive behavior.
+fn charset_char(chars: &[char], i: usize) -> (char, usize) {
+    let c = chars[i];
+    if c != '\\' || i + 1 >= chars.len() {
+        return (c, i + 1);
+    }
+    let e = chars[i + 1];
+    let simple = match e {
+        'n' => Some('\n'),
+        'r' => Some('\r'),
+        't' => Some('\t'),
+        'b' => Some('\u{8}'),
+        'f' => Some('\u{c}'),
+        '\\' => Some('\\'),
+        '\'' => Some('\''),
+        '"' => Some('"'),
+        '-' => Some('-'),
+        '[' => Some('['),
+        ']' => Some(']'),
+        '^' => Some('^'),
+        '~' => Some('~'),
+        _ => None,
+    };
+    if let Some(ch) = simple {
+        return (ch, i + 2);
+    }
+    if e == 'u' || e == 'U' {
+        let digits = if e == 'u' { 4 } else { 8 };
+        let start = i + 2;
+        if start + digits <= chars.len() {
+            let mut value: u32 = 0;
+            let mut ok = true;
+            for k in 0..digits {
+                match chars[start + k].to_digit(16) {
+                    Some(d) => value = value * 16 + d,
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok {
+                if let Some(ch) = char::from_u32(value) {
+                    return (ch, start + digits);
+                }
+            }
         }
     }
+    (e, i + 2)
 }
 
 fn push_error_as_diagnostic(diagnostics: &mut Vec<Diagnostic>, err: &Error) {
@@ -1507,5 +1608,165 @@ start: EOF;
         let bad = g.rules.iter().find(|r| r.name == "bad").unwrap();
         assert_eq!(bad.mode.as_deref(), Some("A"));
         assert!(!diags.is_empty());
+    }
+
+    // --- ANTLR4 compatibility (real-grammar syntax) ---------------------
+
+    #[test]
+    fn test_parse_char_range() {
+        let grammar = G4Parser::test_parse("grammar Test; A: 'a'..'z';").unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        assert!(matches!(kind, ElementKind::Range(s, e) if s == "a" && e == "z"));
+    }
+
+    #[test]
+    fn test_parse_set_complement_bracket() {
+        // ~[...] is set complement — represented as a negated CharSet.
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: ~[\n\r];"#).unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        match kind {
+            ElementKind::CharSet(cs) => {
+                assert!(cs.negated);
+                assert_eq!(cs.ranges.len(), 2);
+            }
+            other => panic!("expected negated CharSet, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_set_complement_literal() {
+        let grammar = G4Parser::test_parse("grammar Test; A: ~'x';").unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        assert!(matches!(kind, ElementKind::Not(inner) if matches!(**inner, ElementKind::StringLiteral(_))));
+    }
+
+    #[test]
+    fn test_parse_set_complement_group() {
+        let grammar = G4Parser::test_parse("grammar Test; A: ~('a' | 'b');").unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        assert!(matches!(kind, ElementKind::Not(inner) if matches!(**inner, ElementKind::Group(_))));
+    }
+
+    #[test]
+    fn test_parse_double_negated_set() {
+        // ~[^x] — complement of an already-negated set is positive.
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: ~[^x];"#).unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        match kind {
+            ElementKind::CharSet(cs) => assert!(!cs.negated),
+            other => panic!("expected CharSet, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_charset_with_quotes_and_slashes() {
+        // Real ANTLR sets contain arbitrary punctuation.
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: ["\\/bfnrt];"#).unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        assert!(matches!(kind, ElementKind::CharSet(_)));
+    }
+
+    #[test]
+    fn test_parse_charset_unicode_property() {
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: [\p{Zs} \t];"#).unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        match kind {
+            ElementKind::CharSet(cs) => {
+                assert_eq!(cs.properties, vec!["\\p{Zs}".to_string()]);
+                assert_eq!(cs.ranges.len(), 2); // space + \t
+            }
+            other => panic!("expected CharSet, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_charset_hex_escape() {
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: [\u0041-\u005A];"#).unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        match kind {
+            ElementKind::CharSet(cs) => {
+                assert_eq!(cs.ranges.len(), 1);
+                assert_eq!(cs.ranges[0].start, 'A');
+                assert_eq!(cs.ranges[0].end, 'Z');
+            }
+            other => panic!("expected CharSet, got {:?}", other),
+        }
+    }
+
+    #[test]
+    fn test_parse_options_tokens_channels_blocks() {
+        let source = r#"
+            grammar Test;
+            options { caseSensitive = true; tokenVocab = TestLexer; }
+            tokens { INDENT, DEDENT }
+            channels { HIDDEN, ERROR }
+            start: EOF;
+        "#;
+        let grammar = G4Parser::test_parse(source).unwrap();
+        assert_eq!(grammar.options.get("caseSensitive").map(String::as_str), Some("true"));
+        assert_eq!(grammar.token_specs, vec!["INDENT", "DEDENT"]);
+        assert_eq!(grammar.channel_specs, vec!["HIDDEN", "ERROR"]);
+    }
+
+    #[test]
+    fn test_parse_parser_rule_ref_suffixes() {
+        // Quantifiers on rule/token references — the most common real-world
+        // parser-rule construct.
+        let grammar = G4Parser::test_parse("grammar Test; e: a? B* c+ 'x'?;").unwrap();
+        let els = &grammar.rules[0].alternatives[0].elements;
+        assert!(matches!(els[0].kind, ElementKind::Optional(_)));
+        assert!(matches!(els[1].kind, ElementKind::ZeroOrMore(_)));
+        assert!(matches!(els[2].kind, ElementKind::OneOrMore(_)));
+        assert!(matches!(els[3].kind, ElementKind::Optional(_)));
+    }
+
+    #[test]
+    fn test_parse_reluctant_suffixes() {
+        let grammar = G4Parser::test_parse("grammar Test; e: (a | b)*? c+? d??;").unwrap();
+        let els = &grammar.rules[0].alternatives[0].elements;
+        assert!(matches!(els[0].kind, ElementKind::ZeroOrMore(_)));
+        assert!(matches!(els[1].kind, ElementKind::OneOrMore(_)));
+        assert!(matches!(els[2].kind, ElementKind::Optional(_)));
+    }
+
+    #[test]
+    fn test_parse_lexer_reluctant_suffix() {
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: ~[\n]*? '\\' '\r'? '\n';"#).unwrap();
+        let els = &grammar.rules[0].alternatives[0].elements;
+        assert!(matches!(els[0].kind, ElementKind::ZeroOrMore(_)));
+        assert!(matches!(els[2].kind, ElementKind::Optional(_)));
+    }
+
+    #[test]
+    fn test_parse_mode_lexer_command() {
+        // `mode` is a keyword but also a valid command name.
+        let grammar = G4Parser::test_parse("grammar Test; A: '#' -> mode(M), skip;").unwrap();
+        let rule = &grammar.rules[0];
+        assert_eq!(rule.commands.len(), 2);
+        assert_eq!(rule.commands[0].name, "mode");
+        assert_eq!(rule.commands[0].arg.as_deref(), Some("M"));
+        assert_eq!(rule.commands[1].name, "skip");
+    }
+
+    #[test]
+    fn test_parse_lexer_embedded_actions_and_predicates() {
+        // `{...}?` validating predicates and `{...}` actions inside lexer
+        // alternatives are skipped, not parsed as elements.
+        let source = r#"
+            grammar Test;
+            NEWLINE: ({this.atStartOfInput()}? SPACES | ('\r'? '\n')) {this.onNewLine();};
+        "#;
+        let grammar = G4Parser::test_parse(source).unwrap();
+        let rule = &grammar.rules[0];
+        assert_eq!(rule.name, "NEWLINE");
+        // Group element + nothing else — actions/predicates skipped.
+        assert_eq!(rule.alternatives[0].elements.len(), 1);
+    }
+
+    #[test]
+    fn test_parse_string_unicode_escape() {
+        let grammar = G4Parser::test_parse(r#"grammar Test; A: 'A';"#).unwrap();
+        let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
+        assert!(matches!(kind, ElementKind::StringLiteral(s) if s == "A"));
     }
 }

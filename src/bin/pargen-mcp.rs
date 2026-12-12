@@ -10,7 +10,7 @@ use pargen::mcp::create_server;
 use rmcp::service::serve_server;
 use rmcp::transport::stdio;
 
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let server = create_server();
     serve_server(server, stdio()).await?;

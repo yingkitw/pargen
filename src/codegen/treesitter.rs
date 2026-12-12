@@ -44,8 +44,8 @@ impl CodeGenerator for TreeSitterGenerator {
         }
 
         // Implicit tokens from string literals
-        for tok in &pg.implicit_tokens {
-            gen_implicit_token(&mut w, tok);
+        for (tok, lit) in &pg.implicit_literals {
+            gen_implicit_token(&mut w, tok, lit);
         }
 
         w.dedent();
@@ -108,9 +108,9 @@ fn gen_lexer_rule(w: &mut super::CodeWriter, rule: &Rule) {
     w.line(&format!("{}: $ => token({}),", name, body));
 }
 
-fn gen_implicit_token(w: &mut super::CodeWriter, tok: &str) {
+fn gen_implicit_token(w: &mut super::CodeWriter, tok: &str, lit: &str) {
     let name = snake_case(tok);
-    w.line(&format!("{}: $ => {},", name, ts_string_literal(tok)));
+    w.line(&format!("{}: $ => {},", name, ts_string_literal(lit)));
 }
 
 fn gen_alternative_body(alt: &Alternative) -> String {

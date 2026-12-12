@@ -121,13 +121,12 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.line("}");
 
     for rule in pg.lexer_rules() {
-        if rule.is_fragment || rule.is_skip() {
+        if rule.is_fragment {
             continue;
         }
         w.line(&format!("if tok, ok := l.tryMatch{}(); ok {{", pascal_case(&rule.name)));
         w.indent();
-        if rule.is_skip() {
-        } else {
+        if !rule.is_skip() {
             w.line("tokens = append(tokens, tok)");
         }
         w.line("continue");
@@ -182,8 +181,8 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
         gen_lexer_match_fn(w, name, rule);
     }
 
-    for implicit in &pg.implicit_tokens {
-        gen_implicit_match_fn(w, name, implicit);
+    for (tok_name, lit) in &pg.implicit_literals {
+        gen_implicit_match_fn(w, name, tok_name, lit);
     }
 }
 
@@ -252,20 +251,15 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     }
 
     w.blank();
-    if rule.is_skip() {
-        w.line(&format!("return {}Token{{}}, true", name));
-    } else {
-        w.line(&format!("return {}Token{{Kind: Token{}, Text: text, Line: savedLine, Col: savedCol}}, true", name, rule.name));
-    }
+    w.line(&format!("return {}Token{{Kind: Token{}, Text: text, Line: savedLine, Col: savedCol}}, true", name, rule.name));
     w.dedent();
     w.line("}");
     w.blank();
 }
 
-fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str) {
+fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str, lit: &str) {
     let fn_name = format!("tryMatch{}", token_name);
-    let lit = token_name_to_literal_go(token_name);
-    let escaped = escape_string(&lit);
+    let escaped = escape_string(lit);
 
     w.line(&format!("func (l *{}Lexer) {}() ({}Token, bool) {{", name, fn_name, name));
     w.indent();
@@ -278,36 +272,12 @@ fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str
     w.line(&format!("if l.pos + i >= len(l.input) || l.input[l.pos + i] != c {{ return {}Token{{}}, false }}", name));
     w.dedent();
     w.line("}");
-    w.line("text := string(l.input[l.pos:l.pos+len(target)])");
+    w.line("text := string(l.input[savedPos:savedPos+len(target)])");
     w.line("for _ = range target { l.advance() }");
     w.line(&format!("return {}Token{{Kind: Token{}, Text: text, Line: savedLine, Col: savedCol}}, true", name, token_name));
     w.dedent();
     w.line("}");
     w.blank();
-}
-
-fn token_name_to_literal_go(name: &str) -> String {
-    let mut result = String::new();
-    let chars: Vec<char> = name.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        if i > 0 && chars[i].is_ascii_uppercase() {
-            let next_lower = if i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase() {
-                true
-            } else {
-                false
-            };
-            if next_lower || i + 1 >= chars.len() {
-                result.push(chars[i].to_ascii_lowercase());
-            } else {
-                result.push(chars[i].to_ascii_lowercase());
-            }
-        } else {
-            result.push(chars[i].to_ascii_lowercase());
-        }
-        i += 1;
-    }
-    result
 }
 
 fn gen_node(w: &mut super::CodeWriter, name: &str, _pg: &ProcessedGrammar) {
@@ -428,10 +398,12 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
             let first_elem = alt.elements.first();
             let match_arm = if let Some(elem) = first_elem {
                 match &elem.kind {
-                    ElementKind::TokenRef(tok) => format!("Token{}:", tok),
+                    ElementKind::TokenRef(tok) => {
+                        if tok == "EOF" { format!("case {}TokenEOF:", name) } else { format!("case Token{}:", tok) }
+                    }
                     ElementKind::StringLiteral(lit) => {
                         let tok_name = string_literal_to_token_name(lit);
-                        format!("Token{}:", tok_name)
+                        format!("case Token{}:", tok_name)
                     }
                     _ => "default:".to_string(),
                 }
@@ -469,7 +441,8 @@ fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element
     for elem in elements {
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
-                w.line(&format!("if tok, err := p.expect(Token{}); err != nil {{ return nil, err }} else {{ node.AddChild(NewTokenNode(tok)) }}", tok));
+                let kind = if tok == "EOF" { format!("{}TokenEOF", name) } else { format!("Token{}", tok) };
+                w.line(&format!("if tok, err := p.expect({}); err != nil {{ return nil, err }} else {{ node.AddChild(NewTokenNode(tok)) }}", kind));
             }
             ElementKind::StringLiteral(lit) => {
                 let tok_name = string_literal_to_token_name(lit);

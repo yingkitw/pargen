@@ -395,16 +395,17 @@ Tests are organized by scope:
 
 | Test File | Count | Scope |
 |-----------|-------|-------|
-| `src/grammar/lexer.rs` (`#[cfg(test)]`) | 31 | Token kinds, literals, comments, errors, proptests, recovery |
-| `src/grammar/parser.rs` (`#[cfg(test)]`) | 39 | Grammar headers, rules, alternatives, labels, actions, fragments, error cases, recovery, modes |
+| `src/grammar/lexer.rs` (`#[cfg(test)]`) | 35 | Token kinds, literals, comments, errors, proptests, recovery |
+| `src/grammar/parser.rs` (`#[cfg(test)]`) | 54 | Grammar headers, rules, alternatives, labels, actions, fragments, error cases, recovery, modes, ANTLR4 charset/set/range/command syntax |
 | `src/analysis/left_rec.rs` (`#[cfg(test)]`) | 7 | Direct/indirect left recursion, empty alternatives |
+| `src/analysis/first_follow.rs` (`#[cfg(test)]`) | 3 | Implicit-token name sanitization (digit-prefix, non-ASCII) |
 | `src/core/error.rs` (`#[cfg(test)]`) | 20 | Display, IO conversion, serde round-trip, clone/equality, ErrorBag + Diagnostic builders |
-| `src/grammar/ast.rs` (`#[cfg(test)]`) | 10 | Semantic-predicate detection, lexer-channel detection, serde shapes |
-| `tests/integration_test.rs` | 36 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection |
+| `src/grammar/ast.rs` (`#[cfg(test)]`) | 11 | Semantic-predicate detection, lexer-channel detection, mode dedup, serde shapes |
+| `tests/integration_test.rs` | 38 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar |
 | `tests/codegen_test.rs` | 29 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests |
 | `tests/bench_smoke.rs` | 3 | Smoke-tests the public API the criterion benches depend on (`parse_grammar_source`, `parse_grammar_source_detailed`, `ProcessedGrammar::process`, `codegen::get_generator`). Ensures a regression in those APIs surfaces in `cargo test`, not only `cargo bench`. |
 
-**175 tests total**, all run with `cargo test`.
+**200 tests total**, all run with `cargo test`.
 
 ---
 
@@ -447,19 +448,21 @@ Codegen is ~58× slower than parsing — the dominant cost is `String` allocatio
 | `criterion` (dev) | Benchmark harness. Wired via `benches/parser_codegen.rs` (4 targets). Smoke-tested via `tests/bench_smoke.rs` integration tests. Run with `cargo bench --bench parser_codegen`. Quick-mode initial baseline (~release profile): strict parse 4.2 µs, recovery parse 4.1 µs, full codegen pipeline 260 µs, scaling N=64 11.3 µs. |
 | `tempfile` (dev) | Integration test output directories |
 | `proptest` (dev) | Property-based lexer robustness tests |
-| `rmcp` + `tokio` + `schemars` | MCP server (`pargen-mcp` binary) |
+| `rmcp` + `tokio` + `schemars` | MCP server (`pargen-mcp` binary). `tokio` is pinned to `["macros", "rt"]` — `rmcp` supplies `sync`/`time`/`io-util`/`io-std`; `pargen-mcp` runs `current_thread`. ~95 unique normal deps total; release binaries 1,594,272 B (`pargen`) / 1,727,120 B (`pargen-mcp`). |
 
 ---
 
 ## Known Limitations & Extension Points
 
 1. **Lexer / Parser**: hand-written recursive-descent. Future work could adopt a generated or table-driven approach.
-2. **Options block**: the lexer tokenizes `{ ... }` contents as action blocks; ANTLR4-style `options { ... }` parsing is partially supported.
+2. **Options / channels / tokens blocks**: `options { ... }`, `channels { ... }`, and `tokens { ... }` declaration blocks now parse via the strict lexer (the lexer emits `Lbrace`/`Rbrace` after those keywords instead of slurping the block as an `Action`). Option *values* are stored but not all are honored by codegen (e.g. `caseSensitive`, `superClass` are ignored).
 3. **Lexer modes & channels**: lexer `mode` declarations are parsed and the Rust target emits mode-aware dispatch. The other 7 targets still treat all rules as default-mode. Channel support (`-> channel(HIDDEN)`) is detected and surfaced via `Grammar::channels()` (CLI + MCP), but generated parsers do not route tokens by channel — full routing requires touching every generated `parse_<rule>` plus the lexer's token-emit loop.
 4. **Semantic predicates**: `{ ... }?` predicates are detected and exposed by `Grammar::predicates()` (with CLI/MCP surfacing), but generated parsers do not execute them to disambiguate alternatives. Full enforcement requires threading a predicate solver through every `parse_<rule>` call — deferred to a future iteration.
 5. **`parse` CLI command**: placeholder — requires a generated parser to actually parse input text.
+5a. **Generated lexers only handle single-element rules correctly**: `gen_lexer_match_fn` (all targets) has a fast path for a lone `StringLiteral`, `CharSet`, or `OneOrMore` element; every other shape — sequences like `'"' (ESC | SAFECODEPOINT)* '"'`, multi-alternative rules, `Optional`/`ZeroOrMore` blocks, fragment `RuleRef`s — falls through to a "consume all remaining input" stub. Generated code *compiles* (verified against real grammars-v4 samples: JSON, Java8Lexer, CPP14Lexer, CSharpLexer, Python3Lexer) but multi-element lexer rules tokenize incorrectly. A real lexer engine (sequence/block matching with pos restore, fragment inlining, ANTLR longest-match + rule-priority dispatch, mode commands) is required for semantic parity — tracked in TODO.
+5b. **Parser-rule dispatch gaps**: alternatives whose first element is a `RuleRef` are guarded by `is_{rule}_first()` FIRST-set predicates — emitted only by the Rust target. Go/TypeScript/Java/C/C++ emit a catch-all `default:`/`else:` arm per such alternative, which produces multiple `default` clauses (compile error in Go/Java/C/C++) or shadowed arms. Alternatives sharing a common first token (e.g. `'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels in switch-based targets and unreachable patterns in Rust — correct parsing needs prefix merging or backtracking. `tokenVocab`/`import` are parsed but not merged, so parser grammars referencing a separate lexer grammar generate incomplete token sets.
 6. **Generated Rust lexer position-restore (investigated, benign)**: `src/codegen/rust.rs::gen_lexer_match_fn` emits four `return None;` paths that don't explicitly restore `self.pos = saved_pos`. Investigation (2026-10-13) showed this is benign today: `peek_at` doesn't advance `self.pos`, and the `len == 0` branch only fires at EOF where `self.pos == input.len()` already. `gen_lexer_element_match` (a sibling path used inside OneOrMore blocks) does emit the restore because it can run in a context where partially-advanced state would matter, but that path was also unused-by-current-tests. No fix applied — per Mature Module Policy, drive-by changes to mature modules need a concrete reproducer. Re-evaluate if a future codegen path starts exercising peek_at-with-side-effects or a non-EOF `len == 0` branch.
-7. **`channels { HIDDEN }` declaration block not parseable via strict lexer**: the lexer's `read_action_block` slurps any `{ ... }` content into a single `Action` token — including the `channels { HIDDEN, ERROR }` declaration block. The grammar-parser paths for `parse_channels` and `parse_channels_recover` exist and are reachable only via the *recovery* lexer path (`parse_grammar_source_detailed`). Per-rule `-> channel(NAME)` is supported by the strict lexer because it doesn't open a brace. To properly parse `channels { ... }`, the lexer would need a mode/context that distinguishes option/channel/mode-block braces from action braces — out of scope for current iterations.
+7. **`channels { HIDDEN }` declaration block**: FIXED (2026-12) — the lexer now emits `Lbrace`/`Rbrace` after `options`/`channels`/`tokens` keywords instead of slurping `{ ... }` as an `Action`, so declaration blocks parse via the strict path.
 
 ---
 

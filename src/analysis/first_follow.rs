@@ -9,11 +9,16 @@ pub struct ProcessedGrammar {
     pub follow_sets: HashMap<String, HashSet<String>>,
     pub transformed_rules: Vec<Rule>,
     pub implicit_tokens: Vec<String>,
+    /// `(token_name, literal)` pairs for implicit tokens, deduplicated by
+    /// name in the same order as `implicit_tokens`. Codegen needs the real
+    /// literal text — it cannot be recovered from the generated name
+    /// (`Lbrace` does not encode `'{'`).
+    pub implicit_literals: Vec<(String, String)>,
 }
 
 impl ProcessedGrammar {
     pub fn process(grammar: Grammar) -> Result<Self> {
-        let implicit_tokens = Self::collect_implicit_tokens(&grammar);
+        let (implicit_tokens, implicit_literals) = Self::collect_implicit_tokens(&grammar);
         let first_sets = compute_first_sets(&grammar, &implicit_tokens);
         let follow_sets = compute_follow_sets(&grammar, &first_sets, &implicit_tokens);
         let transformed_rules = eliminate_left_recursion(&grammar.rules.iter().filter(|r| r.is_parser_rule()).cloned().collect::<Vec<_>>());
@@ -24,6 +29,7 @@ impl ProcessedGrammar {
             follow_sets,
             transformed_rules,
             implicit_tokens,
+            implicit_literals,
         })
     }
 
@@ -52,17 +58,27 @@ impl ProcessedGrammar {
         tokens
     }
 
-    fn collect_implicit_tokens(grammar: &Grammar) -> Vec<String> {
+    /// Literal text for an implicit token name, if present.
+    pub fn implicit_literal(&self, token_name: &str) -> Option<&str> {
+        self.implicit_literals
+            .iter()
+            .find(|(n, _)| n == token_name)
+            .map(|(_, l)| l.as_str())
+    }
+
+    fn collect_implicit_tokens(grammar: &Grammar) -> (Vec<String>, Vec<(String, String)>) {
         let mut implicit = Vec::new();
+        let mut literals = Vec::new();
         let visitor = GrammarVisitor::new(grammar);
-        let literals = visitor.collect_string_literals();
-        for lit in &literals {
-            let name = string_literal_to_token_name(lit);
-            if !grammar.rules.iter().any(|r| r.name == name) {
-                implicit.push(name);
+        for lit in visitor.collect_string_literals() {
+            let name = string_literal_to_token_name(&lit);
+            if grammar.rules.iter().any(|r| r.name == name) || implicit.contains(&name) {
+                continue;
             }
+            implicit.push(name.clone());
+            literals.push((name, lit));
         }
-        implicit
+        (implicit, literals)
     }
 }
 
@@ -100,7 +116,7 @@ pub fn string_literal_to_token_name(lit: &str) -> String {
             '~' => name.push_str("Tilde"),
             '?' => name.push_str("Question"),
             ' ' | '\t' | '\n' | '\r' => {}
-            c if c.is_alphanumeric() => name.push(c.to_ascii_uppercase()),
+            c if c.is_ascii_alphanumeric() => name.push(c.to_ascii_uppercase()),
             _ => {
                 name.push('U');
                 for b in (c as u32).to_be_bytes() {
@@ -109,8 +125,16 @@ pub fn string_literal_to_token_name(lit: &str) -> String {
             }
         }
     }
-    if name.is_empty() {
+    let name = if name.is_empty() {
         "EMPTY".to_string()
+    } else {
+        name
+    };
+    // Token names must be valid identifiers in every target language —
+    // a literal like '0' or '1st' would otherwise produce "0"/"1ST",
+    // which cannot be used as e.g. a Rust enum variant.
+    if name.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        format!("T{}", name)
     } else {
         name
     }
@@ -313,3 +337,40 @@ pub fn compute_follow_sets(
 }
 
 use super::left_rec::eliminate_left_recursion;
+
+#[cfg(test)]
+mod tests {
+    use super::string_literal_to_token_name;
+
+    #[test]
+    fn test_literal_names_customary_punctuation() {
+        assert_eq!(string_literal_to_token_name("+"), "Plus");
+        assert_eq!(string_literal_to_token_name("("), "Lparen");
+        assert_eq!(string_literal_to_token_name("{"), "Lbrace");
+        assert_eq!(string_literal_to_token_name("true"), "TRUE");
+    }
+
+    #[test]
+    fn test_literal_names_never_start_with_digit() {
+        // '0' → "T0", '1st' → "T1ST" — valid identifiers in all targets.
+        assert_eq!(string_literal_to_token_name("0"), "T0");
+        assert_eq!(string_literal_to_token_name("1st"), "T1ST");
+        for lit in ["0", "9", "42", "3.14"] {
+            let name = string_literal_to_token_name(lit);
+            assert!(
+                !name.chars().next().unwrap().is_ascii_digit(),
+                "token name {:?} for literal {:?} starts with a digit",
+                name,
+                lit
+            );
+        }
+    }
+
+    #[test]
+    fn test_literal_names_non_alnum_fallback() {
+        // Non-alphanumeric chars fall back to U + hex codepoint.
+        let name = string_literal_to_token_name("\\");
+        assert!(name.starts_with('U'));
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+}

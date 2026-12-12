@@ -60,6 +60,9 @@ func (l *SimpleLexer) Tokenize() ([]SimpleToken, error) {
 			tokens = append(tokens, tok)
 			continue
 		}
+		if tok, ok := l.tryMatchWS(); ok {
+			continue
+		}
 		if tok, ok := l.tryMatchHELLO(); ok {
 			tokens = append(tokens, tok)
 			continue
@@ -112,7 +115,7 @@ func (l *SimpleLexer) tryMatchWS() (SimpleToken, bool) {
 	if l.pos == start { return SimpleToken{}, false }
 	text := string(l.input[start:l.pos])
 
-	return SimpleToken{}, true
+	return SimpleToken{Kind: TokenWS, Text: text, Line: savedLine, Col: savedCol}, true
 }
 
 func (l *SimpleLexer) tryMatchHELLO() (SimpleToken, bool) {
@@ -123,7 +126,7 @@ func (l *SimpleLexer) tryMatchHELLO() (SimpleToken, bool) {
 	for i, c := range target {
 		if l.pos + i >= len(l.input) || l.input[l.pos + i] != c { return SimpleToken{}, false }
 	}
-	text := string(l.input[l.pos:l.pos+len(target)])
+	text := string(l.input[savedPos:savedPos+len(target)])
 	for _ = range target { l.advance() }
 	return SimpleToken{Kind: TokenHELLO, Text: text, Line: savedLine, Col: savedCol}, true
 }

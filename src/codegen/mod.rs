@@ -132,6 +132,13 @@ pub(crate) fn escape_string(s: &str) -> String {
      .replace('\t', "\\t")
 }
 
+/// `.g4` grammars may reference ANTLR's built-in `EOF` token. Each target
+/// spells its end-of-file variant differently — map the reference so the
+/// generated code names a variant that actually exists.
+pub(crate) fn eof_aware_token<'a>(tok: &'a str, eof_variant: &'a str) -> &'a str {
+    if tok == "EOF" { eof_variant } else { tok }
+}
+
 pub(crate) fn collect_tokens(grammar: &ProcessedGrammar) -> Vec<String> {
     let mut tokens = Vec::new();
     for rule in &grammar.grammar.rules {

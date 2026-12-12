@@ -213,8 +213,8 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
         gen_lexer_match_fn(w, name, rule);
     }
 
-    for implicit in &pg.implicit_tokens {
-        gen_implicit_match_fn(w, name, implicit);
+    for (tok_name, lit) in &pg.implicit_literals {
+        gen_implicit_match_fn(w, name, tok_name, lit);
     }
 }
 
@@ -307,10 +307,9 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.blank();
 }
 
-fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str) {
+fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str, lit: &str) {
     let match_fn = format!("match_{}", snake_case(token_name));
-    let lit = token_name_to_literal_c(token_name);
-    let escaped = escape_string(&lit);
+    let escaped = escape_string(lit);
 
     w.line(&format!("static {}Token {}({}Lexer* lexer) {{", name, match_fn, name));
     w.indent();
@@ -337,14 +336,6 @@ fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str
     w.dedent();
     w.line("}");
     w.blank();
-}
-
-fn token_name_to_literal_c(name: &str) -> String {
-    let mut result = String::new();
-    for c in name.chars() {
-        result.push(c.to_ascii_lowercase());
-    }
-    result
 }
 
 fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {

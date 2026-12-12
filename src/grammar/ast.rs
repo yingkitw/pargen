@@ -58,7 +58,10 @@ impl Grammar {
             }
         }
         let mut out = vec![DEFAULT_MODE.to_string()];
-        out.extend(named);
+        // A grammar may explicitly re-enter the default mode
+        // (`-> mode(DEFAULT_MODE)` or `mode DEFAULT_MODE;`); don't emit
+        // it twice.
+        out.extend(named.into_iter().filter(|m| m != DEFAULT_MODE));
         out
     }
 
@@ -359,11 +362,21 @@ impl AltBlock {
 pub struct CharSetDef {
     pub ranges: Vec<CharRange>,
     pub negated: bool,
+    /// Unicode property escapes found in the set, stored verbatim as
+    /// `\p{Name}` / `\P{Name}` (e.g. `\p{Zs}`). Matching is not yet
+    /// implemented — `matches()` ignores them and codegen treats them
+    /// as non-matching. See ARCHITECTURE.md Known Limitations.
+    #[serde(default)]
+    pub properties: Vec<String>,
 }
 
 impl CharSetDef {
     pub fn new(ranges: Vec<CharRange>, negated: bool) -> Self {
-        Self { ranges, negated }
+        Self {
+            ranges,
+            negated,
+            properties: Vec::new(),
+        }
     }
 
     pub fn matches(&self, c: char) -> bool {
@@ -384,6 +397,9 @@ impl CharSetDef {
                 s.push('-');
                 s.push_str(&escape_char_for_regex(range.end));
             }
+        }
+        for prop in &self.properties {
+            s.push_str(prop);
         }
         s.push(']');
         s
@@ -757,5 +773,26 @@ mod tests {
         // Implicit channel next, in the order first referenced.
         assert_eq!(chans[1].name, "HIDDEN");
         assert_eq!(chans[1].assigned_rules, vec!["COMMENT"]);
+    }
+
+    #[test]
+    fn lexer_modes_dedups_explicit_default_mode() {
+        // C#-style grammars re-enter the default mode explicitly
+        // (`-> mode(DEFAULT_MODE)`); it must not appear twice.
+        let g = grammar_with(
+            vec![],
+            vec![
+                lexer_rule("SHARP", vec![LexerCommand::mode("DIRECTIVE_MODE")]),
+                lexer_rule("END", vec![LexerCommand::mode(DEFAULT_MODE)]),
+            ],
+        );
+        let modes = g.lexer_modes();
+        assert_eq!(
+            modes.iter().filter(|m| *m == DEFAULT_MODE).count(),
+            1,
+            "DEFAULT_MODE must appear exactly once: {:?}",
+            modes
+        );
+        assert!(modes.contains(&"DIRECTIVE_MODE".to_string()));
     }
 }

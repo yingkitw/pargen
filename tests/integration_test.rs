@@ -407,13 +407,12 @@ ID: [a-z]+;
 
 #[test]
 fn test_channel_detection_via_parse() {
-    // Per-rule `-> channel(NAME)` is supported by the parser; the
-    // `channels { ... }` declaration block is *not* parseable through
-    // the current lexer (it slurps `{ HIDDEN }` as a single Action token).
-    // So we exercise per-rule channel assignment, which is the path
-    // that real users hit. Implicit channels surface even without
-    // a declaration block (mirrors ANTLR behavior).
+    // Both the `channels { ... }` declaration block and per-rule
+    // `-> channel(NAME)` commands parse through the strict path.
+    // Declared channels keep declaration order; rules are assigned
+    // to the channels they target.
     let source = r#"grammar Ch;
+channels { HIDDEN, ERROR }
 COMMENT: '//' ~[\n]* -> channel(HIDDEN);
 BAD: '!!!' -> channel(ERROR);
 
@@ -421,8 +420,8 @@ start: ID;
 ID: [a-z]+;
 WS: [ \t\n]+ -> skip;
 "#;
-    let (grammar, _diagnostics) = parse_grammar_source_detailed(source);
-    let grammar = grammar.expect("grammar should parse");
+    let grammar = parse_grammar_source(source).expect("grammar should parse strictly");
+    assert_eq!(grammar.channel_specs, vec!["HIDDEN", "ERROR"]);
     let chans = grammar.channels();
     assert_eq!(chans.len(), 2);
     let names: Vec<&str> = chans.iter().map(|c| c.name.as_str()).collect();
@@ -449,9 +448,6 @@ WS: [ \t\n]+ -> skip;
 #[test]
 fn test_channel_info_is_serializable() {
     // ChannelInfo derives Serialize/Deserialize — confirm round-trip via JSON.
-    // Build the fixture programmatically because the current lexer
-    // slurps `{ HIDDEN }` as an Action token (a separate, pre-existing
-    // limitation — see MEMORY.md).
     let channel_specs = vec!["HIDDEN".to_string()];
     let channel_json = serde_json::json!({
         "name": "HIDDEN",
@@ -466,4 +462,103 @@ fn test_channel_info_is_serializable() {
     let json = serde_json::to_string(&info).expect("serialize");
     let back: pargen::ChannelInfo = serde_json::from_str(&json).expect("deserialize");
     assert_eq!(back, info);
+}
+
+// --- ANTLR4 grammar-file compatibility ----------------------------------
+
+/// A combined grammar exercising the real-world ANTLR4 constructs that
+/// previously failed: options/tokens/channels blocks, char ranges,
+/// set complement, unicode property escapes, reluctant quantifiers,
+/// rule-ref quantifiers, lexer commands incl. `mode(...)`, and embedded
+/// actions/predicates in lexer alternatives.
+#[test]
+fn test_antlr4_real_world_constructs() {
+    let source = r#"grammar Real;
+
+options { caseSensitive = true; superClass = RealBase; }
+tokens { INDENT, DEDENT }
+channels { HIDDEN, ERROR }
+
+@header { package com.example; }
+
+start returns [int value]
+    : expr EOF
+    ;
+
+expr
+    : term (('+' | '-') term)*
+    | { $x > 0 }? term
+    ;
+
+term: factor+;
+factor: NUMBER | '(' expr ')' | ID '.'? ID;
+
+fragment DIGIT: [0-9];
+fragment HEX: [0-9a-fA-F];
+fragment EXP: [eE] [+-]? DIGIT+;
+
+NUMBER: DIGIT+ ('.' DIGIT+)? (EXP)?;
+STRING: '"' (~["\\\r\n] | '\\' .)* '"';
+CHAR_RANGE_LEXER: 'a'..'z' | 'A'..'Z';
+WS: [ \t\r\n]+ -> skip;
+COMMENT: '//' ~[\n]* -> channel(HIDDEN);
+LINE_COMMENT: '//' ~[\n\r]* -> skip;
+NEWLINE: ({this.atStartOfInput()}? [ ] | ('\r'? '\n')) {this.onNewLine();};
+SHARP: '#' -> mode(DIRECTIVE_MODE), skip;
+SPACE_SEP: [\p{Zs}];
+"#;
+    let grammar = parse_grammar_source(source).expect("real-world ANTLR4 constructs should parse");
+    assert_eq!(grammar.name, "Real");
+    assert_eq!(grammar.options.get("caseSensitive").map(String::as_str), Some("true"));
+    assert_eq!(grammar.token_specs, vec!["INDENT", "DEDENT"]);
+    assert_eq!(grammar.channel_specs, vec!["HIDDEN", "ERROR"]);
+    assert_eq!(grammar.actions.len(), 1);
+    assert_eq!(grammar.actions[0].name, "header");
+
+    // Parser rules with quantifier suffixes on references.
+    let expr = grammar.find_rule("expr").unwrap();
+    assert_eq!(expr.alternatives.len(), 2);
+    let term = grammar.find_rule("term").unwrap();
+    assert!(matches!(
+        term.alternatives[0].elements[0].kind,
+        pargen::ElementKind::OneOrMore(_)
+    ));
+
+    // Lexer rules: range element, negated charset, unicode property.
+    let range_rule = grammar.find_rule("CHAR_RANGE_LEXER").unwrap();
+    assert!(range_rule
+        .alternatives
+        .iter()
+        .all(|a| matches!(a.elements[0].kind, pargen::ElementKind::Range(_, _))));
+    let sep = grammar.find_rule("SPACE_SEP").unwrap();
+    match &sep.alternatives[0].elements[0].kind {
+        pargen::ElementKind::CharSet(cs) => {
+            assert_eq!(cs.properties, vec!["\\p{Zs}".to_string()]);
+        }
+        other => panic!("expected CharSet, got {:?}", other),
+    }
+
+    // `-> mode(X), skip` command pair parses.
+    let sharp = grammar.find_rule("SHARP").unwrap();
+    assert_eq!(sharp.commands.len(), 2);
+    assert_eq!(sharp.commands[0].name, "mode");
+    assert!(sharp.is_skip());
+}
+
+/// The `check`/`generate` recovery path must also handle real grammars
+/// without spurious diagnostics.
+#[test]
+fn test_antlr4_recovery_path_clean() {
+    let source = r#"lexer grammar L;
+options { caseSensitive = true; }
+A: 'a'..'z';
+B: ~[\n]+ -> skip;
+C: [\p{L}] [0-9]*? -> channel(HIDDEN);
+"#;
+    let (_grammar, diagnostics) = parse_grammar_source_detailed(source);
+    let errors: Vec<_> = diagnostics
+        .iter()
+        .filter(|d| matches!(d.severity, pargen::DiagnosticSeverity::Error))
+        .collect();
+    assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
 }

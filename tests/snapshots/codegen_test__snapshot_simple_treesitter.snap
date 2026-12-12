@@ -18,6 +18,6 @@ module.exports = grammar({
     start: $ => seq('hello', $.i_d),
     i_d: $ => token(repeat1(/[a-z]+/)),
     w_s: $ => token(repeat1(/[\u{0009}\u{000A}]+/)),
-    h_e_l_l_o: $ => 'HELLO',
+    h_e_l_l_o: $ => 'hello',
   }
 });

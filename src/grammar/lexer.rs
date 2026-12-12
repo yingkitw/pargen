@@ -46,7 +46,7 @@ pub enum G4TokenKind {
     Caret,
 
     Action,
-    CharsetContent,
+    BracketContent,
 
     Eof,
 }
@@ -97,7 +97,7 @@ impl std::fmt::Display for G4TokenKind {
             G4TokenKind::Dollar => write!(f, "'$'"),
             G4TokenKind::Caret => write!(f, "'^'"),
             G4TokenKind::Action => write!(f, "action"),
-            G4TokenKind::CharsetContent => write!(f, "charset"),
+            G4TokenKind::BracketContent => write!(f, "bracket content"),
             G4TokenKind::Eof => write!(f, "EOF"),
         }
     }
@@ -187,33 +187,10 @@ impl G4Lexer {
                 let tok = self.read_string_literal()?;
                 self.tokens.push(tok);
             } else if c == '{' {
-                let tok = self.read_action_block(offset, line, col)?;
+                let tok = self.read_open_brace(offset, line, col)?;
                 self.tokens.push(tok);
             } else if c == '[' {
-                let saved_pos = self.pos;
-                let saved_line = self.line;
-                let saved_col = self.col;
-                let content = self.read_bracket_content();
-                if self.looks_like_charset(&content) {
-                    self.tokens.push(G4Token::new(
-                        G4TokenKind::CharsetContent,
-                        &content,
-                        saved_line,
-                        saved_col,
-                        saved_pos,
-                    ));
-                } else {
-                    self.tokens.push(G4Token::new(G4TokenKind::Lbrack, "[", saved_line, saved_col, saved_pos));
-                    self.tokens.push(G4Token::new(
-                        G4TokenKind::Id,
-                        &content.trim(),
-                        saved_line,
-                        saved_col + 1,
-                        saved_pos + 1,
-                    ));
-                    let end_pos = self.pos - 1;
-                    self.tokens.push(G4Token::new(G4TokenKind::Rbrack, "]", self.line, self.col - 1, end_pos));
-                }
+                self.read_bracket_tokens();
             } else if c.is_ascii_digit() {
                 let tok = self.read_number(offset, line, col);
                 self.tokens.push(tok);
@@ -266,7 +243,7 @@ impl G4Lexer {
                     }
                 }
             } else if c == '{' {
-                match self.read_action_block(offset, line, col) {
+                match self.read_open_brace(offset, line, col) {
                     Ok(tok) => self.tokens.push(tok),
                     Err(e) => {
                         if let Some(d) = diagnostic_from_error(&e) {
@@ -276,30 +253,7 @@ impl G4Lexer {
                     }
                 }
             } else if c == '[' {
-                let saved_pos = self.pos;
-                let saved_line = self.line;
-                let saved_col = self.col;
-                let content = self.read_bracket_content();
-                if self.looks_like_charset(&content) {
-                    self.tokens.push(G4Token::new(
-                        G4TokenKind::CharsetContent,
-                        &content,
-                        saved_line,
-                        saved_col,
-                        saved_pos,
-                    ));
-                } else {
-                    self.tokens.push(G4Token::new(G4TokenKind::Lbrack, "[", saved_line, saved_col, saved_pos));
-                    self.tokens.push(G4Token::new(
-                        G4TokenKind::Id,
-                        &content.trim(),
-                        saved_line,
-                        saved_col + 1,
-                        saved_pos + 1,
-                    ));
-                    let end_pos = self.pos - 1;
-                    self.tokens.push(G4Token::new(G4TokenKind::Rbrack, "]", self.line, self.col - 1, end_pos));
-                }
+                self.read_bracket_tokens();
             } else if c.is_ascii_digit() {
                 let tok = self.read_number(offset, line, col);
                 self.tokens.push(tok);
@@ -413,11 +367,41 @@ impl G4Lexer {
                             'n' => text.push('\n'),
                             'r' => text.push('\r'),
                             't' => text.push('\t'),
+                            'b' => text.push('\u{8}'),
+                            'f' => text.push('\u{c}'),
                             '\\' => text.push('\\'),
                             '\'' => text.push('\''),
+                            '"' => text.push('"'),
+                            'u' | 'U' => {
+                                let digits = if c == 'u' { 4 } else { 8 };
+                                self.advance(); // consume 'u'/'U'
+                                let mut value: u32 = 0;
+                                let mut ok = true;
+                                for _ in 0..digits {
+                                    match self.input.get(self.pos).and_then(|h| h.to_digit(16)) {
+                                        Some(d) => {
+                                            value = value * 16 + d;
+                                            self.advance();
+                                        }
+                                        None => {
+                                            ok = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if ok {
+                                    if let Some(ch) = char::from_u32(value) {
+                                        text.push(ch);
+                                    }
+                                } else {
+                                    text.push(c);
+                                }
+                            }
                             _ => text.push(c),
                         }
-                        self.advance();
+                        if !matches!(c, 'u' | 'U') {
+                            self.advance();
+                        }
                     }
                 }
                 '\n' => {
@@ -430,6 +414,61 @@ impl G4Lexer {
             }
         }
         Err(crate::core::Error::lexer(line, col, "Unterminated string literal"))
+    }
+
+    /// Decide whether `{` opens an action block (`{ ... }` embedded code)
+    /// or a grammar declaration block (`options { ... }`, `tokens { ... }`,
+    /// `channels { ... }`). A `{` immediately following one of those three
+    /// keywords is a declaration block — its contents are ordinary
+    /// identifiers, `=`, `;`, `,` tokens, not action text.
+    fn read_open_brace(&mut self, offset: usize, line: usize, col: usize) -> crate::core::Result<G4Token> {
+        let after_decl_keyword = self.tokens.last().map(|t| {
+            matches!(
+                t.kind,
+                G4TokenKind::Options | G4TokenKind::Tokens | G4TokenKind::Channels
+            )
+        }).unwrap_or(false);
+        if after_decl_keyword {
+            self.advance();
+            Ok(G4Token::new(G4TokenKind::Lbrace, "{", line, col, offset))
+        } else {
+            self.read_action_block(offset, line, col)
+        }
+    }
+
+    /// Emit `[` + raw bracket content + `]` as three tokens. The parser
+    /// decides by position whether the content is a lexer charset
+    /// (`[a-z]`, `[ \t]`, `[^x]`) or a declaration block
+    /// (`returns [int x]`, `locals [int n = 0]`), so the lexer stays
+    /// context-free and never has to guess.
+    fn read_bracket_tokens(&mut self) {
+        let offset = self.pos;
+        let line = self.line;
+        let col = self.col;
+        self.advance(); // consume '['
+        self.tokens.push(G4Token::new(G4TokenKind::Lbrack, "[", line, col, offset));
+
+        let content_offset = self.pos;
+        let content_line = self.line;
+        let content_col = self.col;
+        let content = self.read_bracket_content();
+        self.tokens.push(G4Token::new(
+            G4TokenKind::BracketContent,
+            &content,
+            content_line,
+            content_col,
+            content_offset,
+        ));
+
+        // self.pos is just past the closing ']' (or EOF on unterminated input)
+        let end_offset = self.pos.saturating_sub(1);
+        self.tokens.push(G4Token::new(
+            G4TokenKind::Rbrack,
+            "]",
+            self.line,
+            self.col.saturating_sub(1),
+            end_offset,
+        ));
     }
 
     fn read_action_block(&mut self, offset: usize, line: usize, col: usize) -> crate::core::Result<G4Token> {
@@ -523,12 +562,21 @@ impl G4Lexer {
     }
 
     fn read_bracket_content(&mut self) -> String {
-        self.advance();
         let mut content = String::new();
         let mut depth = 1;
         while self.pos < self.input.len() && depth > 0 {
             let c = self.input[self.pos];
             match c {
+                '\\' => {
+                    // Keep escape pairs together so an escaped `\]` or `\\`
+                    // cannot terminate or corrupt the bracket scan.
+                    content.push(c);
+                    self.advance();
+                    if self.pos < self.input.len() {
+                        content.push(self.input[self.pos]);
+                        self.advance();
+                    }
+                }
                 '[' => {
                     depth += 1;
                     content.push(c);
@@ -548,45 +596,6 @@ impl G4Lexer {
             }
         }
         content
-    }
-
-    fn looks_like_charset(&self, content: &str) -> bool {
-        if content.is_empty() {
-            return false;
-        }
-        let trimmed = content.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let has_type_syntax = trimmed.contains("int ")
-            || trimmed.contains("String ")
-            || trimmed.contains("bool ")
-            || trimmed.contains("float ")
-            || trimmed.contains("double ")
-            || trimmed.contains("char ")
-            || trimmed.contains("void ")
-            || trimmed.contains("List<")
-            || trimmed.contains("Map<")
-            || trimmed.contains("[]");
-        if has_type_syntax {
-            return false;
-        }
-        for c in trimmed.chars() {
-            if c.is_ascii_alphabetic()
-                || c.is_ascii_digit()
-                || c == '-'
-                || c == '_'
-                || c == '\\'
-                || c == '&'
-                || c.is_whitespace()
-                || c == '~'
-                || c == '^'
-            {
-                continue;
-            }
-            return false;
-        }
-        true
     }
 
     fn read_number(&mut self, offset: usize, line: usize, col: usize) -> G4Token {
@@ -790,16 +799,55 @@ mod tests {
     fn test_character_class() {
         let lexer = G4Lexer::new("[a-zA-Z0-9]");
         let tokens = lexer.tokenize().unwrap();
-        assert_eq!(tokens.len(), 2);
-        assert_eq!(tokens[0].kind, G4TokenKind::CharsetContent);
-        assert_eq!(tokens[0].text, "a-zA-Z0-9");
+        assert_eq!(tokens.len(), 4);
+        assert_eq!(tokens[0].kind, G4TokenKind::Lbrack);
+        assert_eq!(tokens[1].kind, G4TokenKind::BracketContent);
+        assert_eq!(tokens[1].text, "a-zA-Z0-9");
+        assert_eq!(tokens[2].kind, G4TokenKind::Rbrack);
+        assert_eq!(tokens[3].kind, G4TokenKind::Eof);
     }
 
     #[test]
     fn test_charset_with_whitespace() {
         let lexer = G4Lexer::new("[ \\t\\r\\n]");
         let tokens = lexer.tokenize().unwrap();
-        assert_eq!(tokens[0].kind, G4TokenKind::CharsetContent);
+        assert_eq!(tokens[1].kind, G4TokenKind::BracketContent);
+    }
+
+    #[test]
+    fn test_bracket_content_preserves_arbitrary_chars() {
+        // Sets may contain quotes, slashes, parens, etc. — the lexer must
+        // not try to classify the content; the parser decides by position.
+        let lexer = G4Lexer::new(r#"["\\/bfnrt]"#);
+        let tokens = lexer.tokenize().unwrap();
+        assert_eq!(tokens[0].kind, G4TokenKind::Lbrack);
+        assert_eq!(tokens[1].kind, G4TokenKind::BracketContent);
+        assert_eq!(tokens[1].text, r#""\\/bfnrt"#);
+        assert_eq!(tokens[2].kind, G4TokenKind::Rbrack);
+    }
+
+    #[test]
+    fn test_brace_after_options_is_lbrace_not_action() {
+        let lexer = G4Lexer::new("options { caseSensitive = true; }");
+        let tokens = lexer.tokenize().unwrap();
+        assert_eq!(tokens[1].kind, G4TokenKind::Lbrace);
+        assert_eq!(tokens[tokens.len() - 2].kind, G4TokenKind::Rbrace);
+    }
+
+    #[test]
+    fn test_brace_after_header_name_is_action() {
+        let lexer = G4Lexer::new("@header { package foo; }");
+        let tokens = lexer.tokenize().unwrap();
+        assert_eq!(tokens[2].kind, G4TokenKind::Action);
+    }
+
+    #[test]
+    fn test_brace_after_tokens_and_channels_keywords() {
+        for kw in ["tokens", "channels"] {
+            let source = format!("{} {{ A, B }}", kw);
+            let tokens = G4Lexer::new(&source).tokenize().unwrap();
+            assert_eq!(tokens[1].kind, G4TokenKind::Lbrace, "{}", kw);
+        }
     }
 
     #[test]
