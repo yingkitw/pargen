@@ -8,6 +8,10 @@ pub struct Grammar {
     pub options: HashMap<String, String>,
     pub token_specs: Vec<String>,
     pub channel_specs: Vec<String>,
+    /// Grammar names from `import X, Y;` statements. Dependencies are
+    /// resolved by `pargen::resolve_grammar_deps` (file-based); until then
+    /// the names are recorded but unused.
+    pub imports: Vec<String>,
     pub actions: Vec<GrammarAction>,
     pub rules: Vec<Rule>,
 }
@@ -572,6 +576,7 @@ mod tests {
             options: HashMap::new(),
             token_specs: Vec::new(),
             channel_specs: Vec::new(),
+            imports: Vec::new(),
             actions: Vec::new(),
             rules: vec![rule],
         }
@@ -685,6 +690,7 @@ mod tests {
             options: HashMap::new(),
             token_specs: Vec::new(),
             channel_specs: channels.into_iter().map(|s| s.to_string()).collect(),
+            imports: Vec::new(),
             actions: Vec::new(),
             rules,
         }

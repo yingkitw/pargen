@@ -140,16 +140,5 @@ pub(crate) fn eof_aware_token<'a>(tok: &'a str, eof_variant: &'a str) -> &'a str
 }
 
 pub(crate) fn collect_tokens(grammar: &ProcessedGrammar) -> Vec<String> {
-    let mut tokens = Vec::new();
-    for rule in &grammar.grammar.rules {
-        if rule.is_lexer_rule() {
-            tokens.push(rule.name.clone());
-        }
-    }
-    for tok in &grammar.implicit_tokens {
-        if !tokens.contains(tok) {
-            tokens.push(tok.clone());
-        }
-    }
-    tokens
+    grammar.all_tokens()
 }

@@ -44,7 +44,8 @@ src/
 │   └── treesitter.rs   — TreeSitterGenerator (grammar.js)
 ├── mcp.rs              — MCP server tools (parse, validate, generate, inspect)
 ├── bin/pargen-mcp.rs   — MCP binary entry point (stdio transport)
-├── lib.rs              — public API: parse_grammar_file, parse_grammar_source, generate
+├── lib.rs              — public API: parse_grammar_file, parse_grammar_source,
+│                         parse_grammar_source_detailed, resolve_grammar_deps, generate
 └── main.rs             — CLI entry point (clap subcommands: generate, init, parse, check)
 ```
 
@@ -70,6 +71,13 @@ src/
 │             │  G4Parser::new(tokens).parse_recover()
 │             │  → (Option<Grammar>, Vec<Diagnostic>) (recovery mode)
 └─────────────┘
+   │
+   ▼  (optional — only when the grammar has imports/tokenVocab)
+┌──────────────────────┐
+│  Dep Resolution      │  resolve_grammar_deps(&mut grammar, base_dir)
+│  (lib.rs)            │  → loads <Name>.g4 recursively, merges rules,
+│                      │    token_specs, channel_specs (cycle-safe)
+└──────────────────────┘
    │
    ▼
 ┌─────────────┐
@@ -365,10 +373,13 @@ pub use analysis::ProcessedGrammar;
 pub fn parse_grammar_file(path: &str) -> anyhow::Result<Grammar>;
 pub fn parse_grammar_source(source: &str) -> anyhow::Result<Grammar>;
 pub fn parse_grammar_source_detailed(source: &str) -> (Option<Grammar>, Vec<Diagnostic>);
+pub fn resolve_grammar_deps(grammar: &mut Grammar, base_dir: &Path) -> anyhow::Result<()>;
 pub fn generate(grammar: Grammar, lang: &str, output_dir: &str) -> anyhow::Result<()>;
 ```
 
 These functions are the primary programmatic interface. `parse_grammar_source` is the strict entry point; `parse_grammar_source_detailed` is the recovery entry point — it returns the partial grammar plus every diagnostic, never `Err`.
+
+`resolve_grammar_deps` resolves `import X;` and `options { tokenVocab = X; }` references against `<base_dir>/<Name>.g4` files (recursively, with cycle protection). `tokenVocab` merges only the dependency's token side — lexer rules plus `tokens {}`/`channels {}` specs — matching ANTLR; `import` merges the full rule set. The importing grammar's own rules win on name conflicts; missing files are a hard error. The CLI `generate` and `check` commands call it automatically when `grammar.imports` is non-empty or `tokenVocab` is set; the MCP tools take grammar *text* (no filesystem context) so dep resolution is CLI-only. Note that `tokenVocab`/`import` names are resolved by convention (`<Name>.g4` in the grammar's directory) — subdirectory paths inside the name are honored via `Path::join`, but `.tokens` vocab files are not supported.
 
 > **Note**: `pargen::CodeGenerator` re-exports the *unused* `core::traits::CodeGenerator`. The trait you need when writing a generator is `pargen::codegen::CodeGenerator` — see "Two CodeGenerator Traits" above.
 
@@ -401,11 +412,11 @@ Tests are organized by scope:
 | `src/analysis/first_follow.rs` (`#[cfg(test)]`) | 3 | Implicit-token name sanitization (digit-prefix, non-ASCII) |
 | `src/core/error.rs` (`#[cfg(test)]`) | 20 | Display, IO conversion, serde round-trip, clone/equality, ErrorBag + Diagnostic builders |
 | `src/grammar/ast.rs` (`#[cfg(test)]`) | 11 | Semantic-predicate detection, lexer-channel detection, mode dedup, serde shapes |
-| `tests/integration_test.rs` | 38 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar |
+| `tests/integration_test.rs` | 41 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar, `import`/`tokenVocab` dep resolution |
 | `tests/codegen_test.rs` | 29 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests |
 | `tests/bench_smoke.rs` | 3 | Smoke-tests the public API the criterion benches depend on (`parse_grammar_source`, `parse_grammar_source_detailed`, `ProcessedGrammar::process`, `codegen::get_generator`). Ensures a regression in those APIs surfaces in `cargo test`, not only `cargo bench`. |
 
-**200 tests total**, all run with `cargo test`.
+**203 tests total**, all run with `cargo test`.
 
 ---
 
@@ -460,7 +471,7 @@ Codegen is ~58× slower than parsing — the dominant cost is `String` allocatio
 4. **Semantic predicates**: `{ ... }?` predicates are detected and exposed by `Grammar::predicates()` (with CLI/MCP surfacing), but generated parsers do not execute them to disambiguate alternatives. Full enforcement requires threading a predicate solver through every `parse_<rule>` call — deferred to a future iteration.
 5. **`parse` CLI command**: placeholder — requires a generated parser to actually parse input text.
 5a. **Generated lexers only handle single-element rules correctly**: `gen_lexer_match_fn` (all targets) has a fast path for a lone `StringLiteral`, `CharSet`, or `OneOrMore` element; every other shape — sequences like `'"' (ESC | SAFECODEPOINT)* '"'`, multi-alternative rules, `Optional`/`ZeroOrMore` blocks, fragment `RuleRef`s — falls through to a "consume all remaining input" stub. Generated code *compiles* (verified against real grammars-v4 samples: JSON, Java8Lexer, CPP14Lexer, CSharpLexer, Python3Lexer) but multi-element lexer rules tokenize incorrectly. A real lexer engine (sequence/block matching with pos restore, fragment inlining, ANTLR longest-match + rule-priority dispatch, mode commands) is required for semantic parity — tracked in TODO.
-5b. **Parser-rule dispatch gaps**: alternatives whose first element is a `RuleRef` are guarded by `is_{rule}_first()` FIRST-set predicates — emitted only by the Rust target. Go/TypeScript/Java/C/C++ emit a catch-all `default:`/`else:` arm per such alternative, which produces multiple `default` clauses (compile error in Go/Java/C/C++) or shadowed arms. Alternatives sharing a common first token (e.g. `'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels in switch-based targets and unreachable patterns in Rust — correct parsing needs prefix merging or backtracking. `tokenVocab`/`import` are parsed but not merged, so parser grammars referencing a separate lexer grammar generate incomplete token sets.
+5b. **Parser-rule dispatch gaps**: alternatives whose first element is a `RuleRef` are guarded by `is_{rule}_first()` FIRST-set predicates — emitted only by the Rust target. Go/TypeScript/Java/C/C++ emit a catch-all `default:`/`else:` arm per such alternative, which produces multiple `default` clauses (compile error in Go/Java/C/C++) or shadowed arms. Alternatives sharing a common first token (e.g. `'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels in switch-based targets and unreachable patterns in Rust — correct parsing needs prefix merging or backtracking. (`tokenVocab`/`import` merging is now implemented via `resolve_grammar_deps` — see Public API.)
 6. **Generated Rust lexer position-restore (investigated, benign)**: `src/codegen/rust.rs::gen_lexer_match_fn` emits four `return None;` paths that don't explicitly restore `self.pos = saved_pos`. Investigation (2026-10-13) showed this is benign today: `peek_at` doesn't advance `self.pos`, and the `len == 0` branch only fires at EOF where `self.pos == input.len()` already. `gen_lexer_element_match` (a sibling path used inside OneOrMore blocks) does emit the restore because it can run in a context where partially-advanced state would matter, but that path was also unused-by-current-tests. No fix applied — per Mature Module Policy, drive-by changes to mature modules need a concrete reproducer. Re-evaluate if a future codegen path starts exercising peek_at-with-side-effects or a non-EOF `len == 0` branch.
 7. **`channels { HIDDEN }` declaration block**: FIXED (2026-12) — the lexer now emits `Lbrace`/`Rbrace` after `options`/`channels`/`tokens` keywords instead of slurping `{ ... }` as an `Action`, so declaration blocks parse via the strict path.
 

@@ -565,13 +565,17 @@ fn gen_first_predicate(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &
     w.indent();
     let empty = std::collections::HashSet::new();
     let first = pg.first_sets.get(&rule.name).unwrap_or(&empty);
-    if first.is_empty() {
+    // "__*__" strings are FIRST-set sentinels for nullable prefixes and
+    // lexer-only element kinds (e.g. "__EPSILON__", "__DOT__", "__NOT__"),
+    // not real tokens — they must never appear as TokenKind patterns.
+    let pats: Vec<String> = first
+        .iter()
+        .filter(|t| !t.starts_with("__"))
+        .map(|t| format!("{}TokenKind::{}", name, eof_aware_token(t, "Eof")))
+        .collect();
+    if pats.is_empty() {
         w.line("false");
     } else {
-        let pats: Vec<String> = first
-            .iter()
-            .map(|t| format!("{}TokenKind::{}", name, eof_aware_token(t, "Eof")))
-            .collect();
         w.line(&format!("matches!(self.current().kind, {})", pats.join(" | ")));
     }
     w.dedent();
@@ -590,6 +594,7 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &
     } else {
         w.line("match self.current().kind {");
         w.indent();
+        let mut has_catchall = false;
         for (i, alt) in rule.alternatives.iter().enumerate() {
             let first_elem = alt.elements.first();
             let match_kind = if let Some(elem) = first_elem {
@@ -600,17 +605,25 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &
                         format!("{}TokenKind::{}", name, tok_name)
                     }
                     ElementKind::RuleRef(r) => {
-                        format!("_ if self.is_{}_first() =>", snake_case(r))
+                        format!("_ if self.is_{}_first()", snake_case(r))
                     }
                     _ => "_".to_string(),
                 }
             } else {
                 "_".to_string()
             };
+            // An unconditional `_ =>` arm is emitted when the alternative's
+            // first element is unclassifiable (`_`) or when it is the last
+            // alternative (which always becomes the catch-all, unless it is
+            // a `_ if` guard).
+            let is_last = i == rule.alternatives.len() - 1;
+            if match_kind == "_" || (is_last && !match_kind.starts_with("_ if")) {
+                has_catchall = true;
+            }
 
             if match_kind.starts_with("_ if") {
-                w.line(&format!("{} {{", match_kind));
-            } else if i == rule.alternatives.len() - 1 {
+                w.line(&format!("{} => {{", match_kind));
+            } else if is_last {
                 w.line("_ => {");
             } else {
                 w.line(&format!("{} => {{", match_kind));
@@ -618,6 +631,16 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &
             w.indent();
             gen_parse_elements(w, name, &alt.elements);
             w.line(&format!("return Ok({}Node::{} {{ children }});", name, rule.name));
+            w.dedent();
+            w.line("}");
+        }
+        if !has_catchall {
+            // Every arm was a specific kind or a guarded `_ if` — the match
+            // would be non-exhaustive. Add an error arm for unmatched kinds.
+            w.line("_ => {");
+            w.indent();
+            w.line("let cur = self.current();");
+            w.line(&format!("return Err({}ParseError::UnexpectedToken(cur.kind, cur.text.clone(), cur.line, cur.col));", name));
             w.dedent();
             w.line("}");
         }

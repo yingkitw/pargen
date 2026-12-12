@@ -73,6 +73,7 @@ impl G4Parser {
             options: std::collections::HashMap::new(),
             token_specs: Vec::new(),
             channel_specs: Vec::new(),
+            imports: Vec::new(),
             actions: Vec::new(),
             rules: Vec::new(),
         };
@@ -97,7 +98,7 @@ impl G4Parser {
                     }
                 }
                 G4TokenKind::Import => {
-                    if self.parse_import_recover(diagnostics).is_none() {
+                    if self.parse_import_recover(&mut grammar, diagnostics).is_none() {
                         self.sync_to_statement(diagnostics);
                     }
                 }
@@ -239,12 +240,22 @@ impl G4Parser {
         Some(())
     }
 
-    fn parse_import_recover(&mut self, diagnostics: &mut Vec<Diagnostic>) -> Option<()> {
+    fn parse_import_recover(
+        &mut self,
+        grammar: &mut Grammar,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) -> Option<()> {
         if self.expect_recover(G4TokenKind::Import, diagnostics).is_none() {
             return None;
         }
         loop {
-            self.expect_recover(G4TokenKind::Id, diagnostics)?;
+            if let Some(tok) = self.expect_recover(G4TokenKind::Id, diagnostics) {
+                if !grammar.imports.contains(&tok.text) {
+                    grammar.imports.push(tok.text);
+                }
+            } else {
+                return None;
+            }
             if self.match_kind(G4TokenKind::Comma).is_none() {
                 break;
             }
@@ -550,6 +561,7 @@ impl G4Parser {
             options: std::collections::HashMap::new(),
             token_specs: Vec::new(),
             channel_specs: Vec::new(),
+            imports: Vec::new(),
             actions: Vec::new(),
             rules: Vec::new(),
         };
@@ -568,7 +580,7 @@ impl G4Parser {
                     self.parse_channels(&mut grammar)?;
                 }
                 G4TokenKind::Import => {
-                    self.parse_import()?;
+                    self.parse_import(&mut grammar)?;
                 }
                 G4TokenKind::At => {
                     self.parse_action(&mut grammar)?;
@@ -643,10 +655,13 @@ impl G4Parser {
         Ok(())
     }
 
-    fn parse_import(&mut self) -> crate::core::Result<()> {
+    fn parse_import(&mut self, grammar: &mut Grammar) -> crate::core::Result<()> {
         self.expect(G4TokenKind::Import)?;
         loop {
-            self.expect(G4TokenKind::Id)?;
+            let name = self.expect(G4TokenKind::Id)?.text;
+            if !grammar.imports.contains(&name) {
+                grammar.imports.push(name);
+            }
             if self.match_kind(G4TokenKind::Comma).is_none() {
                 break;
             }

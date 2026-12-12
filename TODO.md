@@ -64,9 +64,11 @@ strip = true
 - Needed: per-element matcher codegen with pos save/restore, fragment inlining, `~`/range/charset semantics, and ANTLR dispatch rules (longest match, then rule order). Modes/commands (`pushMode`, `type`, `channel`) need runtime support beyond Rust's current partial coverage.
 - Success criterion: generated Rust lexer for `json/JSON.g4` round-trips real JSON documents (strings with escapes, nested obj/array, numbers, literals, whitespace skip).
 
-### [ ] 25. ANTLR compatibility Phase 2 — `tokenVocab`/`import` merging
-- `import` and `tokenVocab` are parsed but not merged. Parser grammars (`Java8Parser.g4`, `Python3Parser.g4`, `CPP14Parser.g4`) reference token types defined in a sibling lexer grammar; generated parsers currently lack those token kinds entirely.
-- Needed: load referenced `.g4`/`.tokens` files, merge lexer rules + implicit tokens into `ProcessedGrammar`, dedupe by name, surface unresolved references as diagnostics.
+### [x] 25. ANTLR compatibility Phase 2 — `tokenVocab`/`import` merging
+- `Grammar.imports` now records `import X;` names; `resolve_grammar_deps(grammar, base_dir)` in `lib.rs` loads `<Name>.g4` deps recursively (cycle-safe), merges `tokenVocab` deps' token side only (lexer rules + `tokens {}`/`channels {}` specs) and `import` deps' full rule set, deduped by name with importer winning conflicts. Missing files are hard errors.
+- Wired into `pargen generate` and `pargen check`. `tokens {}` specs now reach the token enum via `collect_tokens` → `all_tokens()` (fixes INDENT/DEDENT-style virtual tokens). FIRST-set sentinels (`__EPSILON__`, `__DOT__`, `__NOT__`, …) filtered from generated `is_*_first` matchers.
+- Verified: `Java8Parser.g4`, `CPP14Parser.g4`, `Python3Parser.g4` (real grammars-v4 corpus) now generate Rust that compiles with 0 errors — previously missing all lexer token kinds. MCP tools take grammar text (no filesystem context) so dep resolution is CLI-only by design.
+- Tests: 3 new integration tests (tokenVocab merge, import merge + conflict, missing-dep error).
 
 ### [ ] 26. ANTLR compatibility Phase 2 — parser dispatch parity
 - Alternatives sharing a common first token (`'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels (Go/Java/C/C++) or unreachable patterns (Rust). Needs prefix merging or bounded backtracking (save/restore `pos` around alternative attempts).
@@ -205,15 +207,16 @@ strip = true
 - [x] 21. Criterion Benchmarks (baseline). 4 criterion targets in `benches/parser_codegen.rs`; smoke tests in `tests/bench_smoke.rs`. Baseline: strict parse ~4.2 µs, recovery ~4.1 µs, Rust codegen pipeline ~260 µs, scaling N=64 ~11.3 µs.
 - [x] 22. Dependency footprint: `tokio` narrowed from `"full"` to `["macros", "rt"]`, `pargen-mcp` on `current_thread` runtime. 103 → 95 unique normal deps; `pargen-mcp` release binary 1.83 → 1.73 MB (`pargen` unchanged — MCP code was already linker-stripped).
 - [x] 23. ANTLR4 `.g4` front-end compatibility (Phase 1): real grammars-v4 corpus parses with 0 errors (was 578); lexer/parser accept char ranges, set complement, `\p{...}`, options/channels/tokens blocks, lexer commands, reluctant suffixes; codegen fixes for implicit-token naming/literals, `EOF` refs, `is_*_first` predicates, Go switch arms, mode dedup. 200 tests.
+- [x] 25. `tokenVocab`/`import` dependency resolution: `Grammar.imports` field, `resolve_grammar_deps` (recursive, cycle-safe, importer-wins dedup), wired into `generate` + `check`; `tokens {}` specs reach token enums; FIRST-set sentinels filtered from `is_*_first`. Real parser grammars (Java8/CPP14/Python3) now emit compiling Rust. 203 tests.
 
-**Test Summary**: 200 tests passing
+**Test Summary**: 203 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
 - 3 first/follow unit tests (implicit-token name sanitization)
 - 20 core error unit tests
 - 11 ast unit tests (predicate + channel detection + mode dedup coverage)
-- 38 integration tests (end-to-end CLI/MCP/public-API coverage + ANTLR4-compat grammar)
+- 41 integration tests (end-to-end CLI/MCP/public-API coverage + ANTLR4-compat grammar + dep resolution)
 - 29 codegen tests (structure assertions + 8 insta snapshots + mode codegen + visitor/listener + charset regression)
 - 3 bench smoke tests
 
@@ -256,7 +259,7 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 
 ### Medium Value
 
-- [ ] **Grammar import resolution** — ANTLR `import` and `tokenVocab` are parsed but not merged (now tracked as item 25). Blocks composing grammars from libraries.
+- [x] **Grammar import resolution** — Done (item 25): `import`/`tokenVocab` deps resolved recursively from sibling `.g4` files; verified against real grammars-v4 parser grammars.
 - [ ] **Channel support in generated lexers** — Reporting-only done (grammar-level detection in `Grammar::channels()` + CLI/MCP surfacing). Full routing (per-channel token filtering, parser-side channel awareness) still deferred — invasive across all 8 targets or at least the typed-CST Rust target.
 - [ ] **Benchmarks with `criterion`** — Initial baseline done (4 criterion targets in `benches/parser_codegen.rs`). Re-run with hand-written parsers (or `pest`/`lalrpop` references) for competitive numbers; add memory benches; expand to all 8 codegen targets, not just Rust.
 - [ ] **WASM codegen target** — Enable browser-based grammar playgrounds (competitive with Ohm.js / Peggy).

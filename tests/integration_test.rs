@@ -234,8 +234,8 @@ import CommonLexer;
 start: EOF;
 "#;
     let grammar = parse_grammar_source(source).unwrap();
-    // imports are parsed but not stored in grammar struct currently
     assert_eq!(grammar.name, "Test");
+    assert_eq!(grammar.imports, vec!["CommonLexer".to_string()]);
 }
 
 #[test]
@@ -561,4 +561,75 @@ C: [\p{L}] [0-9]*? -> channel(HIDDEN);
         .filter(|d| matches!(d.severity, pargen::DiagnosticSeverity::Error))
         .collect();
     assert!(errors.is_empty(), "unexpected errors: {:?}", errors);
+}
+
+/// `tokenVocab = X` merges only the dep's token side (lexer rules,
+/// `tokens {}` specs) into the importing parser grammar — matching ANTLR.
+#[test]
+fn test_resolve_token_vocab_merges_token_side() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("ExprLexer.g4"),
+        "lexer grammar ExprLexer;\ntokens { INDENT, DEDENT }\nNUMBER: [0-9]+;\nWS: [ \\t\\r\\n]+ -> skip;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("ExprParser.g4"),
+        "parser grammar ExprParser;\noptions { tokenVocab = ExprLexer; }\nexpr: NUMBER (('+' | '-') NUMBER)*;\n",
+    )
+    .unwrap();
+
+    let mut grammar = pargen::parse_grammar_file(dir.path().join("ExprParser.g4").to_str().unwrap()).unwrap();
+    assert_eq!(grammar.lexer_rules().len(), 0);
+    pargen::resolve_grammar_deps(&mut grammar, dir.path()).unwrap();
+
+    let lexer_names: Vec<_> = grammar.lexer_rules().iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(lexer_names, vec!["NUMBER", "WS"]);
+    assert_eq!(grammar.token_specs, vec!["INDENT".to_string(), "DEDENT".to_string()]);
+    // Parser rules stay untouched — only one `expr` rule.
+    assert_eq!(grammar.parser_rules().len(), 1);
+
+    let processed = pargen::ProcessedGrammar::process(grammar).unwrap();
+    let tokens = processed.all_tokens();
+    for expected in ["INDENT", "DEDENT", "NUMBER", "WS"] {
+        assert!(tokens.iter().any(|t| t == expected), "missing token {}", expected);
+    }
+}
+
+/// `import X;` merges the dep's rules (parser + lexer) into the importer.
+#[test]
+fn test_resolve_import_merges_all_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Common.g4"),
+        "grammar Common;\nhelper: NUMBER;\nNUMBER: [0-9]+;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Main.g4"),
+        "grammar Main;\nimport Common;\nstart: helper EOF;\n",
+    )
+    .unwrap();
+
+    let mut grammar = pargen::parse_grammar_file(dir.path().join("Main.g4").to_str().unwrap()).unwrap();
+    pargen::resolve_grammar_deps(&mut grammar, dir.path()).unwrap();
+
+    assert!(grammar.find_rule("helper").is_some());
+    assert!(grammar.find_rule("NUMBER").is_some());
+    // The importer's own rules win on name conflicts.
+    assert_eq!(grammar.rules.iter().filter(|r| r.name == "NUMBER").count(), 1);
+}
+
+/// A missing dependency file is a hard error, not a silent skip.
+#[test]
+fn test_resolve_missing_dependency_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Main.g4"),
+        "parser grammar Main;\noptions { tokenVocab = NoSuchLexer; }\nstart: EOF;\n",
+    )
+    .unwrap();
+    let mut grammar = pargen::parse_grammar_file(dir.path().join("Main.g4").to_str().unwrap()).unwrap();
+    let err = pargen::resolve_grammar_deps(&mut grammar, dir.path()).unwrap_err();
+    assert!(err.to_string().contains("NoSuchLexer"), "unexpected error: {}", err);
 }

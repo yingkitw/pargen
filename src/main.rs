@@ -74,12 +74,18 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let source = std::fs::read_to_string(&grammar_path)?;
             let (grammar_ast, diagnostics) = pargen::parse_grammar_source_detailed(&source);
             let had_errors = print_diagnostics(&diagnostics);
-            let grammar_ast = match grammar_ast {
+            let mut grammar_ast = match grammar_ast {
                 Some(g) => g,
                 None => {
                     anyhow::bail!("Grammar could not be recovered; see diagnostics above");
                 }
             };
+            if !grammar_ast.imports.is_empty() || grammar_ast.options.contains_key("tokenVocab") {
+                let base = std::path::Path::new(&grammar_path)
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                pargen::resolve_grammar_deps(&mut grammar_ast, base)?;
+            }
             let output_str = output.to_string_lossy().to_string();
             pargen::generate(grammar_ast, &lang, &output_str)?;
             info!("Generated {} parser in {}", lang, output_str);
@@ -127,6 +133,13 @@ start: EOF;
                     anyhow::bail!("Grammar header could not be parsed; aborting");
                 }
             };
+            let mut grammar_ast = grammar_ast;
+            if !grammar_ast.imports.is_empty() || grammar_ast.options.contains_key("tokenVocab") {
+                let base = std::path::Path::new(&grammar_path)
+                    .parent()
+                    .unwrap_or_else(|| std::path::Path::new("."));
+                pargen::resolve_grammar_deps(&mut grammar_ast, base)?;
+            }
             info!("Grammar '{}' parsed (with possible recovery)", grammar_ast.name);
             info!("  Lexer rules: {}", grammar_ast.lexer_rules().len());
             info!("  Parser rules: {}", grammar_ast.parser_rules().len());
