@@ -107,6 +107,9 @@ fn gen_parser_decl(w: &mut super::CodeWriter, name: &str) {
     w.line(&format!("{}Token* tokens;", name));
     w.line("int count;");
     w.line("int pos;");
+    w.line("int failed;");
+    w.line("int err_line;");
+    w.line("int err_col;");
     w.dedent();
     w.line(&format!("}} {}Parser;", name));
     w.blank();
@@ -122,6 +125,8 @@ fn gen_parser_decl(w: &mut super::CodeWriter, name: &str) {
 fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     let prefix = snake_case(name);
 
+    w.line("static int char_in_range(char c) { (void)c; return 0; /* implement based on grammar */ }");
+    w.blank();
     w.line(&format!("/* === {} Lexer Implementation === */", name));
     w.blank();
 
@@ -133,9 +138,9 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.line("}");
     w.blank();
 
-    w.line("static void lexer_advance({prefix}Lexer* l) '{'");
+    w.line(&format!("static void lexer_advance({}Lexer* l) {{", name));
     w.indent();
-    w.line("if (l->pos < (int)strlen(l->input)) '{'");
+    w.line("if (l->pos < (int)strlen(l->input)) {");
     w.indent();
     w.line("if (l->input[l->pos] == '\\n') { l->line++; l->col = 1; }");
     w.line("else { l->col++; }");
@@ -145,6 +150,26 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.dedent();
     w.line("}");
     w.blank();
+
+    // Forward declarations: match fns are defined after tokenize().
+    for rule in pg.lexer_rules() {
+        if rule.is_fragment {
+            continue;
+        }
+        w.line(&format!(
+            "static {}Token match_{}({}Lexer* lexer);",
+            name, snake_case(&rule.name), name
+        ));
+    }
+    for (tok_name, _) in &pg.implicit_literals {
+        w.line(&format!(
+            "static {}Token match_{}({}Lexer* lexer);",
+            name, snake_case(tok_name), name
+        ));
+    }
+    if !pg.lexer_rules().is_empty() || !pg.implicit_literals.is_empty() {
+        w.blank();
+    }
 
     w.line(&format!("{}Token* {}_lexer_tokenize({}Lexer* lexer, int* out_count) {{", name, prefix, name));
     w.indent();
@@ -187,7 +212,7 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
         w.line("}}");
     }
 
-    w.line(&format!("fprintf(stderr, \"Unexpected character '%%c' at line %%d col %%d\\n\", c, lexer->line, lexer->col);"));
+    w.line(&format!("fprintf(stderr, \"Unexpected character '%c' at line %d col %d\\n\", c, lexer->line, lexer->col);"));
     w.line(&format!("free(tokens); return NULL;"));
     w.dedent();
     w.line("}");
@@ -227,6 +252,7 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.line("int saved_pos = lexer->pos;");
     w.line("int saved_line = lexer->line;");
     w.line("int saved_col = lexer->col;");
+    w.line("char* text = NULL;");
 
     if rule.alternatives.len() == 1 && rule.alternatives[0].elements.len() == 1 {
         match &rule.alternatives[0].elements[0].kind {
@@ -244,7 +270,7 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                 w.line("}");
                 w.dedent();
                 w.line("}");
-                w.line("char* text = malloc(target_len + 1);");
+                w.line("text = malloc(target_len + 1);");
                 w.line("strncpy(text, lexer->input + saved_pos, target_len);");
                 w.line("text[target_len] = '\\0';");
                 w.line("for (int i = 0; i < target_len; i++) { lexer_advance(lexer); }");
@@ -259,7 +285,7 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                 w.dedent();
                 w.line("}");
                 w.line("int len = lexer->pos - start;");
-                w.line("char* text = malloc(len + 1);");
+                w.line("text = malloc(len + 1);");
                 w.line("strncpy(text, lexer->input + start, len);");
                 w.line("text[len] = '\\0';");
             }
@@ -277,7 +303,7 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                                 w.dedent();
                                 w.line("}");
                                 w.line("int len = lexer->pos - start;");
-                                w.line("char* text = malloc(len + 1);");
+                                w.line("text = malloc(len + 1);");
                                 w.line("strncpy(text, lexer->input + start, len);");
                                 w.line("text[len] = '\\0';");
                             }
@@ -372,7 +398,7 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
 
     w.line(&format!("{}Parser {}_parser_new({}Token* tokens, int count) {{", name, prefix, name));
     w.indent();
-    w.line(&format!("{}Parser parser = {{tokens, count, 0}};", name));
+    w.line(&format!("{}Parser parser = {{tokens, count, 0, 0, 0, 0}};", name));
     w.line("return parser;");
     w.dedent();
     w.line("}");
@@ -399,20 +425,61 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.line(&format!("{}Token* tok = parser_match(p, kind);", name));
     w.line("if (tok) return tok;");
     w.line(&format!("{}Token* cur = parser_current(p);", name));
-    w.line(&format!("fprintf(stderr, \"Unexpected token at line %%d col %%d\\n\", cur->line, cur->col);"));
-    w.line("exit(1);");
+    w.line("p->failed = 1;");
+    w.line("p->err_line = cur->line;");
+    w.line("p->err_col = cur->col;");
     w.line("return NULL;");
     w.dedent();
     w.line("}");
     w.blank();
 
-    w.line(&format!("{}Node* {}_parser_parse({}Parser* parser) {{", name, prefix, name));
-    w.indent();
     let all_parser_rules: Vec<&Rule> = pg.transformed_rules.iter().chain(
         pg.grammar.parser_rules().into_iter().filter(|r| !pg.transformed_rules.iter().any(|tr| tr.name == r.name))
     ).collect();
+
+    // Forward declarations: parse fns and block matchers are mutually
+    // recursive, so every callee needs a prototype before its first use.
+    for rule in &all_parser_rules {
+        w.line(&format!(
+            "static {}Node* parse_{}({}Parser* p);",
+            name, snake_case(&rule.name), name
+        ));
+    }
+    let mut pblocks: Vec<&AltBlock> = Vec::new();
+    for rule in &all_parser_rules {
+        for alt in &rule.alternatives {
+            collect_alt_blocks(&alt.elements, &mut pblocks);
+        }
+    }
+    let pblock_ids: std::collections::HashMap<usize, usize> = pblocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b as *const AltBlock as usize, i))
+        .collect();
+    let pblock_ids = &pblock_ids;
+    for (id, block) in pblocks.iter().enumerate() {
+        w.line(&format!("static int blk{}({}Parser* p, {}Node* parent);", id, name, name));
+        for j in 0..block.alternatives.len() {
+            w.line(&format!(
+                "static {}Node* blk{}Alt{}({}Parser* p);",
+                name, id, j, name
+            ));
+        }
+    }
+    if !all_parser_rules.is_empty() || !pblocks.is_empty() {
+        w.blank();
+    }
+
+    w.line(&format!("{}Node* {}_parser_parse({}Parser* parser) {{", name, prefix, name));
+    w.indent();
     if let Some(first) = all_parser_rules.first() {
-        w.line(&format!("return parse_{}(parser);", snake_case(&first.name)));
+        w.line(&format!("{}Node* result = parse_{}(parser);", name, snake_case(&first.name)));
+        w.line("if (!result) {");
+        w.indent();
+        w.line("fprintf(stderr, \"Unexpected token at line %d col %d\\n\", parser->err_line, parser->err_col);");
+        w.dedent();
+        w.line("}");
+        w.line("return result;");
     } else {
         w.line("fprintf(stderr, \"No parser rules\\n\"); exit(1); return NULL;");
     }
@@ -421,8 +488,10 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.blank();
 
     for rule in &all_parser_rules {
-        gen_parser_rule_fn(w, name, rule);
+        gen_parser_rule_fn(w, name, rule, &pblock_ids);
     }
+
+    gen_parser_block_fns(w, name, &pblocks, &pblock_ids);
 
     w.line(&format!("void {}_node_free({}Node* node) {{", prefix, name));
     w.indent();
@@ -439,19 +508,47 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.dedent();
     w.line("}");
     w.blank();
-
-    w.line("static int char_in_range(char c) { return 0; /* implement based on grammar */ }");
-    w.blank();
 }
 
-fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+/// Collect every `AltBlock` reachable through quantifier/group elements.
+fn collect_alt_blocks<'a>(elements: &'a [Element], out: &mut Vec<&'a AltBlock>) {
+    for elem in elements {
+        match &elem.kind {
+            ElementKind::Optional(b)
+            | ElementKind::ZeroOrMore(b)
+            | ElementKind::OneOrMore(b)
+            | ElementKind::Group(b) => {
+                out.push(b);
+                for alt in &b.alternatives {
+                    collect_alt_blocks(&alt.elements, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn gen_parser_rule_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if rule.alternatives.len() > 1 && super::needs_alt_trials(rule) {
+        for (j, alt) in rule.alternatives.iter().enumerate() {
+            gen_parse_alt_fn(w, name, rule, j, alt, block_ids);
+        }
+        gen_parser_trial_fn(w, name, rule);
+        return;
+    }
+
     let fn_name = format!("parse_{}", snake_case(&rule.name));
     w.line(&format!("static {}Node* {}({}Parser* p) {{", name, fn_name, name));
     w.indent();
     w.line(&format!("{}Node* node = {}_node_new(\"{}\");", name, snake_case(name), rule.name));
 
     if rule.alternatives.len() == 1 {
-        gen_parse_elements(w, name, &rule.alternatives[0].elements);
+        gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line("return node;");
     } else {
         w.line(&format!("switch (parser_current(p)->kind) {{"));
@@ -472,13 +569,18 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
             };
             w.line(&match_arm);
             w.indent();
-            gen_parse_elements(w, name, &alt.elements);
+            gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line("return node;");
             w.dedent();
         }
         w.line("default:");
         w.indent();
-        w.line("fprintf(stderr, \"Unexpected token\\n\"); exit(1); return NULL;");
+        w.line("p->failed = 1;");
+        w.line(&format!("{}Token* cur = parser_current(p);", name));
+        w.line("p->err_line = cur->line;");
+        w.line("p->err_col = cur->col;");
+        w.line(&format!("{}_node_free(node);", snake_case(name)));
+        w.line("return NULL;");
         w.dedent();
         w.dedent();
         w.line("}");
@@ -489,61 +591,239 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.blank();
 }
 
-fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element]) {
+/// Emit `parse_<rulename>_alt<j>` — a single-alternative attempt for the
+/// backtracking dispatcher. Each attempt builds its own node so a failed
+/// attempt leaves no partial AST behind.
+fn gen_parse_alt_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    idx: usize,
+    alt: &Alternative,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    let fn_name = format!("parse_{}_alt{}", snake_case(&rule.name), idx);
+    w.line(&format!("static {}Node* {}({}Parser* p) {{", name, fn_name, name));
+    w.indent();
+    w.line(&format!("{}Node* node = {}_node_new(\"{}\");", name, snake_case(name), rule.name));
+    gen_parse_elements(w, name, &alt.elements, block_ids);
+    w.line("return node;");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Viability guard for one alternative: `Some(cond)` when the first element
+/// lets us cheaply reject it (current token kind), `None` when it must
+/// always be attempted (rule refs, blocks, empty alternatives).
+fn alt_viability_c(name: &str, alt: &Alternative) -> Option<String> {
+    let elem = alt.elements.first()?;
+    match &elem.kind {
+        ElementKind::TokenRef(tok) => Some(format!(
+            "parser_current(p)->kind == {}_Token_{}",
+            name, tok
+        )),
+        ElementKind::StringLiteral(lit) => {
+            let tok_name = string_literal_to_token_name(lit);
+            Some(format!("parser_current(p)->kind == {}_Token_{}", name, tok_name))
+        }
+        _ => None,
+    }
+}
+
+/// Ordered-backtracking dispatcher: alternatives are tried in declaration
+/// order, each behind a save/restore of `p->pos` and a `p->failed` reset.
+/// The error position from the attempt that reached the furthest position
+/// is reported.
+fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+    let fn_name = format!("parse_{}", snake_case(&rule.name));
+    w.line(&format!("static {}Node* {}({}Parser* p) {{", name, fn_name, name));
+    w.indent();
+    w.line("int saved = p->pos;");
+    w.line("int bestPos = -1, bestLine = 0, bestCol = 0;");
+    for (j, alt) in rule.alternatives.iter().enumerate() {
+        let attempt = format!("parse_{}_alt{}(p)", snake_case(&rule.name), j);
+        let emit_trial = |w: &mut super::CodeWriter| {
+            w.line("{");
+            w.indent();
+            w.line("p->pos = saved; p->failed = 0;");
+            w.line(&format!("{}Node* n = {};", name, attempt));
+            w.line("if (!p->failed && n) return n;");
+            w.line("if (p->pos > bestPos) { bestPos = p->pos; bestLine = p->err_line; bestCol = p->err_col; }");
+            w.line("p->pos = saved; p->failed = 0;");
+            w.dedent();
+            w.line("}");
+        };
+        match alt_viability_c(name, alt) {
+            Some(cond) => {
+                w.line(&format!("if ({}) {{", cond));
+                w.indent();
+                emit_trial(w);
+                w.dedent();
+                w.line("}");
+            }
+            None => emit_trial(w),
+        }
+    }
+    w.line("p->pos = saved;");
+    w.line("p->failed = 1;");
+    w.line("if (bestPos >= 0) {");
+    w.indent();
+    w.line("p->err_line = bestLine;");
+    w.line("p->err_col = bestCol;");
+    w.dedent();
+    w.line("} else {");
+    w.indent();
+    w.line(&format!("{}Token* cur = parser_current(p);", name));
+    w.line("p->err_line = cur->line;");
+    w.line("p->err_col = cur->col;");
+    w.dedent();
+    w.line("}");
+    w.line("return NULL;");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Emit `blk<N>` matchers for parser-side `( ... )` blocks: a dispatcher
+/// that tries alternatives in order (restoring `p->pos` on failure,
+/// splicing the winner's children into `parent`), plus one `blk<N>Alt<j>`
+/// fn per alternative that builds a fragment node.
+fn gen_parser_block_fns(
+    w: &mut super::CodeWriter,
+    name: &str,
+    blocks: &[&AltBlock],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    let prefix = snake_case(name);
+    w.blank();
+    for (id, block) in blocks.iter().enumerate() {
+        w.line(&format!("static int blk{}({}Parser* p, {}Node* parent) {{", id, name, name));
+        w.indent();
+        w.line("int saved = p->pos;");
+        for j in 0..block.alternatives.len() {
+            w.line("p->pos = saved; p->failed = 0;");
+            w.line("{");
+            w.indent();
+            w.line(&format!("{}Node* frag = blk{}Alt{}(p);", name, id, j));
+            w.line("if (!p->failed && frag) {");
+            w.indent();
+            w.line("for (int i = 0; i < frag->child_count; i++) {");
+            w.indent();
+            w.line(&format!("{}_node_add_child(parent, frag->children[i]);", prefix));
+            w.dedent();
+            w.line("}");
+            w.line("free(frag->children);");
+            w.line("free(frag->kind);");
+            w.line("if (frag->text) free(frag->text);");
+            w.line("free(frag);");
+            w.line("return 1;");
+            w.dedent();
+            w.line("}");
+            w.dedent();
+            w.line("}");
+        }
+        if block.alternatives.is_empty() {
+            w.line("(void)parent;");
+        }
+        w.line("p->pos = saved;");
+        w.line("p->failed = 0;");
+        w.line("return 0;");
+        w.dedent();
+        w.line("}");
+        w.blank();
+
+        for (j, alt) in block.alternatives.iter().enumerate() {
+            w.line(&format!("static {}Node* blk{}Alt{}({}Parser* p) {{", name, id, j, name));
+            w.indent();
+            w.line(&format!("{}Node* node = {}_node_new(\"blk\");", name, prefix));
+            gen_parse_elements(w, name, &alt.elements, block_ids);
+            w.line("return node;");
+            w.dedent();
+            w.line("}");
+            w.blank();
+        }
+    }
+}
+
+fn gen_parse_elements(
+    w: &mut super::CodeWriter,
+    name: &str,
+    elements: &[Element],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
     let prefix = snake_case(name);
     for elem in elements {
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
                 w.line(&format!("{{ {}Token* t = parser_expect(p, {}_Token_{});", name, name, tok));
+                w.line("if (p->failed) { ");
+                w.line(&format!("{}_node_free(node); return NULL; }}", prefix));
                 w.line(&format!("  {}Node* tn = {}_node_new(\"Token\"); tn->text = strdup(t->text); {}_node_add_child(node, tn); }}", name, prefix, prefix));
             }
             ElementKind::StringLiteral(lit) => {
                 let tok_name = string_literal_to_token_name(lit);
                 w.line(&format!("{{ {}Token* t = parser_expect(p, {}_Token_{});", name, name, tok_name));
+                w.line("if (p->failed) { ");
+                w.line(&format!("{}_node_free(node); return NULL; }}", prefix));
                 w.line(&format!("  {}Node* tn = {}_node_new(\"Token\"); tn->text = strdup(t->text); {}_node_add_child(node, tn); }}", name, prefix, prefix));
             }
             ElementKind::RuleRef(r) => {
-                w.line(&format!("{}_node_add_child(node, parse_{}(p));", prefix, snake_case(r)));
+                w.line(&format!("{{ {}Node* child = parse_{}(p);", name, snake_case(r)));
+                w.line("if (p->failed) { ");
+                w.line(&format!("{}_node_free(node); return NULL; }}", prefix));
+                w.line(&format!("{}_node_add_child(node, child); }}", prefix));
+            }
+            ElementKind::Optional(block) => {
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("blk{}(p, node);", id));
             }
             ElementKind::ZeroOrMore(block) => {
-                w.line("while (1) {");
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line("while (!p->failed) {");
                 w.indent();
-                w.line("int saved = p->pos;");
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.line("if (p->pos == saved) break;");
+                w.line("int s = p->pos;");
+                w.line(&format!("if (!blk{}(p, node)) break;", id));
+                w.line("if (p->pos == s) break;");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::OneOrMore(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.line("while (1) {");
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("if (!blk{}(p, node)) {{", id));
                 w.indent();
-                w.line("int saved = p->pos;");
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.line("if (p->pos == saved) break;");
+                w.line("p->failed = 1;");
+                w.line(&format!("{}Token* cur = parser_current(p);", name));
+                w.line("p->err_line = cur->line;");
+                w.line("p->err_col = cur->col;");
+                w.line(&format!("{}_node_free(node); return NULL;", prefix));
                 w.dedent();
                 w.line("}");
-            }
-            ElementKind::Optional(block) => {
-                w.line("{");
+                w.line("while (!p->failed) {");
                 w.indent();
-                w.line("int saved = p->pos;");
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.line("if (0) {} /* placeholder for backtracking */");
+                w.line("int s = p->pos;");
+                w.line(&format!("if (!blk{}(p, node)) break;", id));
+                w.line("if (p->pos == s) break;");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::Group(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
+                if block.alternatives.len() == 1 {
+                    gen_parse_elements(w, name, &block.alternatives[0].elements, block_ids);
+                } else {
+                    let id = block_ids[&(block as *const AltBlock as usize)];
+                    w.line(&format!("if (!blk{}(p, node)) {{", id));
+                    w.indent();
+                    w.line("p->failed = 1;");
+                    w.line(&format!("{}Token* cur = parser_current(p);", name));
+                    w.line("p->err_line = cur->line;");
+                    w.line("p->err_col = cur->col;");
+                    w.line(&format!("{}_node_free(node); return NULL;", prefix));
+                    w.dedent();
+                    w.line("}");
                 }
             }
             _ => {}

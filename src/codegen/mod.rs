@@ -142,3 +142,38 @@ pub(crate) fn eof_aware_token<'a>(tok: &'a str, eof_variant: &'a str) -> &'a str
 pub(crate) fn collect_tokens(grammar: &ProcessedGrammar) -> Vec<String> {
     grammar.all_tokens()
 }
+
+/// First-element token key for parser-alternative dispatch: `Some(token_name)`
+/// when the alternative's first element is a single token (`TokenRef` or
+/// `StringLiteral`), `None` for opaque starts (rule refs, blocks, empty
+/// alternatives, actions, ...). The name is already enum-variant-ready.
+pub(crate) fn alt_first_token(alt: &crate::grammar::ast::Alternative) -> Option<String> {
+    let elem = alt.elements.first()?;
+    match &elem.kind {
+        crate::grammar::ast::ElementKind::TokenRef(t) => Some(t.clone()),
+        crate::grammar::ast::ElementKind::StringLiteral(l) => {
+            Some(crate::analysis::first_follow::string_literal_to_token_name(l))
+        }
+        _ => None,
+    }
+}
+
+/// True when a rule's alternatives need ordered backtracking trials instead of
+/// a plain first-token dispatch: either an alternative has an opaque first
+/// element (its viability can't be decided by looking at the current token),
+/// or two alternatives share the same first token (a dispatch arm would be
+/// unreachable / a duplicate `case`).
+pub(crate) fn needs_alt_trials(rule: &crate::grammar::ast::Rule) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    for alt in &rule.alternatives {
+        match alt_first_token(alt) {
+            Some(key) => {
+                if !seen.insert(key) {
+                    return true;
+                }
+            }
+            None => return true,
+        }
+    }
+    false
+}

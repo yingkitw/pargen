@@ -50,12 +50,8 @@ impl CodeGenerator for JavaGenerator {
 fn gen_token_enum(w: &mut super::CodeWriter, name: &str, tokens: &[String], pg: &ProcessedGrammar) {
     w.line(&format!("public enum {}TokenKind {{", name));
     w.indent();
-    for (i, tok) in tokens.iter().enumerate() {
-        if i < tokens.len() - 1 {
-            w.line(&format!("{},", tok));
-        } else {
-            w.line(&format!("{}", tok));
-        }
+    for tok in tokens {
+        w.line(&format!("{},", tok));
     }
     for implicit in &pg.implicit_tokens {
         if !tokens.contains(implicit) {
@@ -129,7 +125,7 @@ fn gen_lexer_inner(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
         }
         let method = format!("tryMatch{}", pascal_case(&rule.name));
         w.line(&format!("{}Token {} = {}();", name, camel_case(&rule.name), method));
-        w.line(&format!("if ({}) {{", camel_case(&rule.name)));
+        w.line(&format!("if ({} != null) {{", camel_case(&rule.name)));
         w.indent();
         if rule.is_skip() {
             w.line("continue;");
@@ -143,7 +139,7 @@ fn gen_lexer_inner(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     for implicit in &pg.implicit_tokens {
         let method = format!("tryMatch{}", implicit);
         w.line(&format!("{}Token {} = {}();", name, camel_case(implicit), method));
-        w.line(&format!("if ({}) {{", camel_case(implicit)));
+        w.line(&format!("if ({} != null) {{", camel_case(implicit)));
         w.indent();
         w.line(&format!("tokens.add({}); continue;", camel_case(implicit)));
         w.dedent();
@@ -206,8 +202,12 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.line("int savedLine = line;");
     w.line("int savedCol = col;");
 
+    let mut cs_needed: Vec<ElementKind> = Vec::new();
+    let cs_call = |idx: usize| format!("csMatch{}{}", pascal_case(&rule.name), idx);
+
     if rule.alternatives.len() == 1 && rule.alternatives[0].elements.len() == 1 {
-        match &rule.alternatives[0].elements[0].kind {
+        let elem_kind = rule.alternatives[0].elements[0].kind.clone();
+        match &elem_kind {
             ElementKind::StringLiteral(lit) => {
                 let escaped = escape_string(lit);
                 w.line(&format!("String target = \"{}\";", escaped));
@@ -219,10 +219,12 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                 w.line("String text = input.substring(savedPos, savedPos + target.length());");
                 w.line("for (int i = 0; i < target.length(); i++) { advance(); }");
             }
-            ElementKind::CharSet(_cs) => {
+            ElementKind::CharSet(_) => {
+                let idx = cs_needed.len();
+                cs_needed.push(elem_kind.clone());
                 w.line("int start = pos;");
-                w.line("while (pos < input.length() && charInRange(input.charAt(pos))) { advance(); }");
-                w.line("if (pos == start) { return null; }");
+                w.line(&format!("while (pos < input.length() && {}(input.charAt(pos))) {{ advance(); }}", cs_call(idx)));
+                w.line("if (pos == start) { pos = savedPos; return null; }");
                 w.line("String text = input.substring(start, pos);");
             }
             ElementKind::OneOrMore(block) => {
@@ -230,9 +232,11 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                     if let Some(elem) = alt.elements.first() {
                         match &elem.kind {
                             ElementKind::CharSet(_) => {
+                                let idx = cs_needed.len();
+                                cs_needed.push(elem.kind.clone());
                                 w.line("int start = pos;");
-                                w.line("while (pos < input.length() && charInRange(input.charAt(pos))) { advance(); }");
-                                w.line("if (pos == start) { return null; }");
+                                w.line(&format!("while (pos < input.length() && {}(input.charAt(pos))) {{ advance(); }}", cs_call(idx)));
+                                w.line("if (pos == start) { pos = savedPos; return null; }");
                                 w.line("String text = input.substring(start, pos);");
                             }
                             _ => {
@@ -259,6 +263,17 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.dedent();
     w.line("}");
     w.blank();
+
+    for (i, kind) in cs_needed.iter().enumerate() {
+        w.line(&format!(
+            "private boolean {}(char c) {{ return {}; }}",
+            cs_call(i),
+            java_charset_pred(kind)
+        ));
+    }
+    if !cs_needed.is_empty() {
+        w.blank();
+    }
 }
 
 fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str, lit: &str) {
@@ -383,19 +398,68 @@ fn gen_parser_inner(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.line("}");
     w.blank();
 
+    // Collect every AltBlock reachable through quantifier/group elements in
+    // parser rules so each gets a `blk<N>` matcher — the parser-side
+    // equivalent of alternative-set backtracking.
+    let mut pblocks: Vec<&AltBlock> = Vec::new();
     for rule in &all_parser_rules {
-        gen_parser_rule_fn(w, name, rule);
+        for alt in &rule.alternatives {
+            collect_alt_blocks(&alt.elements, &mut pblocks);
+        }
+    }
+    let pblock_ids: std::collections::HashMap<usize, usize> = pblocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b as *const AltBlock as usize, i))
+        .collect();
+    let pblock_ids = &pblock_ids;
+
+    for rule in &all_parser_rules {
+        gen_parser_rule_fn(w, name, rule, pblock_ids);
+    }
+
+    gen_parser_block_fns(w, name, &pblocks, pblock_ids);
+}
+
+/// Collect every `AltBlock` reachable through quantifier/group elements.
+fn collect_alt_blocks<'a>(elements: &'a [Element], out: &mut Vec<&'a AltBlock>) {
+    for elem in elements {
+        match &elem.kind {
+            ElementKind::Optional(b)
+            | ElementKind::ZeroOrMore(b)
+            | ElementKind::OneOrMore(b)
+            | ElementKind::Group(b) => {
+                out.push(b);
+                for alt in &b.alternatives {
+                    collect_alt_blocks(&alt.elements, out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
-fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+fn gen_parser_rule_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if rule.alternatives.len() > 1 && super::needs_alt_trials(rule) {
+        for (j, alt) in rule.alternatives.iter().enumerate() {
+            gen_parse_alt_fn(w, name, rule, j, alt, block_ids);
+        }
+        gen_parser_trial_fn(w, name, rule);
+        return;
+    }
+
     let method = format!("parse{}", pascal_case(&rule.name));
     w.line(&format!("private {}Node {}() {{", name, method));
     w.indent();
     w.line(&format!("{}Node node = new {}Node(\"{}\");", name, name, rule.name));
 
     if rule.alternatives.len() == 1 {
-        gen_parse_elements(w, name, &rule.alternatives[0].elements);
+        gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line("return node;");
     } else {
         w.line(&format!("switch (current().kind) {{", ));
@@ -416,7 +480,7 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
             };
             w.line(&match_arm);
             w.indent();
-            gen_parse_elements(w, name, &alt.elements);
+            gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line("return node;");
             w.dedent();
         }
@@ -433,7 +497,146 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.blank();
 }
 
-fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element]) {
+/// Emit `parse<Rulename>Alt<j>` — a single-alternative attempt for the
+/// backtracking dispatcher. Each attempt builds its own node so a failed
+/// attempt leaves no partial AST behind.
+fn gen_parse_alt_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    idx: usize,
+    alt: &Alternative,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    let method = format!("parse{}Alt{}", pascal_case(&rule.name), idx);
+    w.line(&format!("private {}Node {}() {{", name, method));
+    w.indent();
+    w.line(&format!("{}Node node = new {}Node(\"{}\");", name, name, rule.name));
+    gen_parse_elements(w, name, &alt.elements, block_ids);
+    w.line("return node;");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Viability guard for one alternative: `Some(cond)` when the first element
+/// lets us cheaply reject it (current token kind), `None` when it must
+/// always be attempted.
+fn alt_viability_java(name: &str, alt: &Alternative) -> Option<String> {
+    let elem = alt.elements.first()?;
+    match &elem.kind {
+        ElementKind::TokenRef(tok) => Some(format!(
+            "current().kind == {}TokenKind.{}",
+            name, tok
+        )),
+        ElementKind::StringLiteral(lit) => {
+            let tok_name = string_literal_to_token_name(lit);
+            Some(format!("current().kind == {}TokenKind.{}", name, tok_name))
+        }
+        _ => None,
+    }
+}
+
+/// Ordered-backtracking dispatcher: alternatives are tried in declaration
+/// order, each behind a save/restore of `pos`. The error from the attempt
+/// that reached the furthest position is rethrown.
+fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+    let method = format!("parse{}", pascal_case(&rule.name));
+    w.line(&format!("private {}Node {}() {{", name, method));
+    w.indent();
+    w.line("int saved = pos;");
+    w.line("RuntimeException bestErr = null;");
+    w.line("int bestPos = -1;");
+    for (j, alt) in rule.alternatives.iter().enumerate() {
+        let attempt = format!("parse{}Alt{}()", pascal_case(&rule.name), j);
+        let emit_trial = |w: &mut super::CodeWriter| {
+            w.line("try {");
+            w.indent();
+            w.line(&format!("return {};", attempt));
+            w.dedent();
+            w.line("} catch (RuntimeException e) {");
+            w.indent();
+            w.line("if (pos > bestPos) { bestPos = pos; bestErr = e; }");
+            w.line("pos = saved;");
+            w.dedent();
+            w.line("}");
+        };
+        match alt_viability_java(name, alt) {
+            Some(cond) => {
+                w.line(&format!("if ({}) {{", cond));
+                w.indent();
+                emit_trial(w);
+                w.dedent();
+                w.line("}");
+            }
+            None => emit_trial(w),
+        }
+    }
+    w.line("if (bestErr != null) throw bestErr;");
+    w.line(&format!("throw new RuntimeException(\"Unexpected token: \" + current().kind);"));
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Emit `blk<N>` matchers for parser-side `( ... )` blocks: a dispatcher
+/// `private boolean blk<N>(XNode node)` that tries alternatives in order
+/// (restoring pos on failure, splicing the winner's children into `node`),
+/// plus one `blk<N>Alt<j>` fn per alternative returning a fragment node.
+fn gen_parser_block_fns(
+    w: &mut super::CodeWriter,
+    name: &str,
+    blocks: &[&AltBlock],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    w.blank();
+    for (id, block) in blocks.iter().enumerate() {
+        w.line(&format!("private boolean blk{}({}Node node) {{", id, name));
+        w.indent();
+        w.line("int saved = pos;");
+        for (j, _) in block.alternatives.iter().enumerate() {
+            w.line("try {");
+            w.indent();
+            w.line(&format!("{}Node frag = blk{}Alt{}();", name, id, j));
+            w.line("node.children.addAll(frag.children);");
+            w.line("return true;");
+            w.dedent();
+            w.line("} catch (RuntimeException e) {");
+            w.indent();
+            w.line("pos = saved;");
+            w.dedent();
+            w.line("}");
+        }
+        if block.alternatives.is_empty() {
+            w.line("// no alternatives");
+        }
+        w.line("return false;");
+        w.dedent();
+        w.line("}");
+        w.blank();
+
+        for (j, alt) in block.alternatives.iter().enumerate() {
+            w.line(&format!("private {}Node blk{}Alt{}() {{", name, id, j));
+            w.indent();
+            w.line(&format!("{}Node node = new {}Node(\"blk\");", name, name));
+            gen_parse_elements(w, name, &alt.elements, block_ids);
+            w.line("return node;");
+            w.dedent();
+            w.line("}");
+            w.blank();
+        }
+    }
+}
+
+fn gen_parse_elements(
+    w: &mut super::CodeWriter,
+    name: &str,
+    elements: &[Element],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
     for elem in elements {
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
@@ -447,56 +650,122 @@ fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element
                 w.line(&format!("node.addChild(parse{}());", pascal_case(r)));
             }
             ElementKind::Optional(block) => {
-                w.line("{");
-                w.indent();
-                w.line("int saved = pos;");
-                w.line("try {");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("} catch (Exception e) { pos = saved; }");
-                w.dedent();
-                w.line("}");
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("blk{}(node);", id));
             }
             ElementKind::ZeroOrMore(block) => {
+                let id = block_ids[&(block as *const AltBlock as usize)];
                 w.line("while (true) {");
                 w.indent();
-                w.line("int saved = pos;");
-                w.line("try {");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("} catch (Exception e) { pos = saved; break; }");
+                w.line("int s = pos;");
+                w.line(&format!("if (!blk{}(node)) break;", id));
+                w.line("if (pos == s) break;");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::OneOrMore(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("if (!blk{}(node)) {{", id));
+                w.indent();
+                w.line("throw new RuntimeException(\"Unexpected token: \" + current().kind);");
+                w.dedent();
+                w.line("}");
                 w.line("while (true) {");
                 w.indent();
-                w.line("int saved = pos;");
-                w.line("try {");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("} catch (Exception e) { pos = saved; break; }");
+                w.line("int s = pos;");
+                w.line(&format!("if (!blk{}(node)) break;", id));
+                w.line("if (pos == s) break;");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::Group(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
+                if block.alternatives.len() == 1 {
+                    gen_parse_elements(w, name, &block.alternatives[0].elements, block_ids);
+                } else {
+                    let id = block_ids[&(block as *const AltBlock as usize)];
+                    w.line(&format!("if (!blk{}(node)) {{", id));
+                    w.indent();
+                    w.line("throw new RuntimeException(\"Unexpected token: \" + current().kind);");
+                    w.dedent();
+                    w.line("}");
                 }
             }
             _ => {}
         }
+    }
+}
+
+fn java_charset_pred(kind: &ElementKind) -> String {
+    match kind {
+        ElementKind::CharSet(cs) => java_charset_expr(cs),
+        ElementKind::StringLiteral(s) => match s.chars().next() {
+            Some(c) => format!("c == {}", java_char_lit_char(c)),
+            None => "false".to_string(),
+        },
+        ElementKind::Range(a, b) => {
+            format!("({} <= c && c <= {})", java_char_lit(a), java_char_lit(b))
+        }
+        ElementKind::Dot => "true".to_string(),
+        ElementKind::Not(inner) => format!("!({})", java_charset_pred(inner)),
+        ElementKind::Group(block) => {
+            let parts: Vec<String> = block
+                .alternatives
+                .iter()
+                .map(|alt| {
+                    if alt.elements.len() == 1 {
+                        java_charset_pred(&alt.elements[0].kind)
+                    } else {
+                        "false".to_string()
+                    }
+                })
+                .collect();
+            format!("({})", parts.join(" || "))
+        }
+        _ => "false".to_string(),
+    }
+}
+
+fn java_charset_expr(cs: &CharSetDef) -> String {
+    let range_check = |r: &CharRange| -> String {
+        if r.start == r.end {
+            format!("c == {}", java_char_lit_char(r.start))
+        } else {
+            format!("({} <= c && c <= {})", java_char_lit_char(r.start), java_char_lit_char(r.end))
+        }
+    };
+
+    let mut buf = String::new();
+    for (i, r) in cs.ranges.iter().enumerate() {
+        if i > 0 {
+            buf.push_str(" || ");
+        }
+        buf.push_str(&range_check(r));
+    }
+    if cs.ranges.is_empty() {
+        buf.push_str("false");
+    }
+    if cs.negated {
+        return format!("!({})", buf);
+    }
+    buf
+}
+
+fn java_char_lit(content: &str) -> String {
+    match content.chars().next() {
+        Some(c) => java_char_lit_char(c),
+        None => "'\\uFFFD'".to_string(),
+    }
+}
+
+fn java_char_lit_char(c: char) -> String {
+    match c {
+        '\\' => "'\\\\'".to_string(),
+        '\'' => "'\\\''".to_string(),
+        '\n' => "'\\n'".to_string(),
+        '\r' => "'\\r'".to_string(),
+        '\t' => "'\\t'".to_string(),
+        '\0' => "'\\0'".to_string(),
+        c if (c as u32) < 0x20 || (c as u32) > 0x7E => format!("(char)0x{:04X}", c as u32),
+        c => format!("'{}'", c),
     }
 }

@@ -40,34 +40,40 @@ pub enum SimpleLexerMode {
     DEFAULT_MODE,
 }
 
+enum SimpleLexStep {
+    NoMatch,
+    Skip,
+    Token(SimpleToken),
+}
+
 pub struct SimpleLexer {
     input: Vec<char>,
     pos: usize,
     line: usize,
     col: usize,
     mode: SimpleLexerMode,
+    mode_stack: Vec<SimpleLexerMode>,
 }
 
 impl SimpleLexer {
     pub fn new(input: &str) -> Self {
-        Self { input: input.chars().collect(), pos: 0, line: 1, col: 1, mode: SimpleLexerMode::DEFAULT_MODE }
+        Self { input: input.chars().collect(), pos: 0, line: 1, col: 1, mode: SimpleLexerMode::DEFAULT_MODE, mode_stack: Vec::new() }
     }
 
     pub fn tokenize(&mut self) -> Result<Vec<SimpleToken>, SimpleLexError> {
         let mut tokens = Vec::new();
         while self.pos < self.input.len() {
-            let c = self.input[self.pos];
-            if c.is_whitespace() {
-                self.advance();
-                continue;
-            }
-            if let Some(token) = match self.mode {
+            let step = match self.mode {
                 SimpleLexerMode::DEFAULT_MODE => self.try_match_mode_default_mode(),
-            } {
-                tokens.push(token);
-                continue;
+            };
+            match step {
+                SimpleLexStep::Token(t) => tokens.push(t),
+                SimpleLexStep::Skip => {}
+                SimpleLexStep::NoMatch => {
+                    let c = self.input[self.pos];
+                    return Err(SimpleLexError::UnexpectedChar(c, self.line, self.col));
+                }
             }
-            return Err(SimpleLexError::UnexpectedChar(c, self.line, self.col));
         }
 
         tokens.push(SimpleToken { kind: SimpleTokenKind::Eof, text: String::new(), line: self.line, col: self.col });
@@ -94,58 +100,247 @@ impl SimpleLexer {
         SimpleToken { kind, text, line: start_line, col: start_col }
     }
 
-    fn try_match_i_d(&mut self) -> Option<SimpleToken> {
-        let saved_pos = self.pos;
-        let saved_line = self.line;
-        let saved_col = self.col;
-
-        // match one or more of charset: [a-z]
-        let mut len = 0;
-        while let Some(c) = self.peek_at(len) {
-            if ('a'..='z').contains(&c) { len += 1; } else { break; }
+    fn lit(&mut self, s: &str) -> bool {
+        for (i, c) in s.chars().enumerate() {
+            if self.peek_at(i) != Some(c) { return false; }
         }
-        if len == 0 { self.pos = saved_pos; return None; }
-        for _ in 0..len { self.advance(); }
-        let text = self.input[saved_pos..self.pos].iter().collect::<String>();
-
-        Some(self.make_token(SimpleTokenKind::ID, text, saved_line, saved_col))
+        for _ in s.chars() { self.advance(); }
+        true
     }
 
-    fn try_match_w_s(&mut self) -> Option<SimpleToken> {
-        let saved_pos = self.pos;
-        let saved_line = self.line;
-        let saved_col = self.col;
-
-        // match one or more of charset: [\t\n]
-        let mut len = 0;
-        while let Some(c) = self.peek_at(len) {
-            if c == '\t' || c == '\n' { len += 1; } else { break; }
+    fn class1(&mut self, f: impl Fn(char) -> bool) -> bool {
+        match self.peek() {
+            Some(c) if f(c) => { self.advance(); true }
+            _ => false,
         }
-        if len == 0 { self.pos = saved_pos; return None; }
-        for _ in 0..len { self.advance(); }
-        let text = self.input[saved_pos..self.pos].iter().collect::<String>();
-
-        None
     }
 
-    fn try_match_h_e_l_l_o(&mut self) -> Option<SimpleToken> {
-        let saved_pos = self.pos;
-        let saved_line = self.line;
-        let saved_col = self.col;
-        let target = "hello";
-        for (i, c) in target.chars().enumerate() {
-            if self.peek_at(i) != Some(c) { return None; }
+    fn match_blk_0(&mut self) -> Option<usize> {
+        let sp = self.pos;
+        let sl = self.line;
+        let sc = self.col;
+        let mut best: Option<(usize, usize, usize)> = None;
+
+        self.pos = sp; self.line = sl; self.col = sc;
+        if self.match_blk_0_alt0(0) {
+            let e = self.pos;
+            if best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col));
+            }
         }
-        for _ in target.chars() { self.advance(); }
-        let text = self.input[saved_pos..self.pos].iter().collect::<String>();
-        Some(self.make_token(SimpleTokenKind::HELLO, text, saved_line, saved_col))
+
+        match best {
+            Some((p, l, c)) => { self.pos = p; self.line = l; self.col = c; Some(p - sp) }
+            None => { self.pos = sp; self.line = sl; self.col = sc; None }
+        }
     }
 
-    fn try_match_mode_default_mode(&mut self) -> Option<SimpleToken> {
-        if let Some(token) = self.try_match_i_d() {
-            return Some(token);
+    fn match_blk_0_alt0(&mut self, idx: usize) -> bool {
+        match idx {
+            0 => {
+                if !self.class1(|c| ('a'..='z').contains(&c)) { return false; }
+                self.match_blk_0_alt0(idx + 1)
+            }
+            1 => true,
+            _ => unreachable!(),
         }
-        None
+    }
+
+    fn match_blk_1(&mut self) -> Option<usize> {
+        let sp = self.pos;
+        let sl = self.line;
+        let sc = self.col;
+        let mut best: Option<(usize, usize, usize)> = None;
+
+        self.pos = sp; self.line = sl; self.col = sc;
+        if self.match_blk_1_alt0(0) {
+            let e = self.pos;
+            if best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col));
+            }
+        }
+
+        match best {
+            Some((p, l, c)) => { self.pos = p; self.line = l; self.col = c; Some(p - sp) }
+            None => { self.pos = sp; self.line = sl; self.col = sc; None }
+        }
+    }
+
+    fn match_blk_1_alt0(&mut self, idx: usize) -> bool {
+        match idx {
+            0 => {
+                if !self.class1(|c| c == ' ' || c == '\t' || c == '\n') { return false; }
+                self.match_blk_1_alt0(idx + 1)
+            }
+            1 => true,
+            _ => unreachable!(),
+        }
+    }
+
+    fn match_i_d(&mut self) -> Option<usize> {
+        let sp = self.pos;
+        let sl = self.line;
+        let sc = self.col;
+        let mut best: Option<(usize, usize, usize)> = None;
+
+        self.pos = sp; self.line = sl; self.col = sc;
+        if self.match_i_d_alt0(0) {
+            let e = self.pos;
+            if best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col));
+            }
+        }
+
+        match best {
+            Some((p, l, c)) => { self.pos = p; self.line = l; self.col = c; Some(p - sp) }
+            None => { self.pos = sp; self.line = sl; self.col = sc; None }
+        }
+    }
+
+    fn match_i_d_alt0(&mut self, idx: usize) -> bool {
+        match idx {
+            0 => {
+                let s0 = (self.pos, self.line, self.col);
+                let b0 = (self.pos, self.line, self.col);
+                match self.match_blk_0() {
+                Some(_) if self.pos > b0.0 => {}
+                _ => {
+                    self.pos = s0.0; self.line = s0.1; self.col = s0.2;
+                    return false;
+                }
+                }
+                let mut cps: Vec<(usize, usize, usize)> = vec![(self.pos, self.line, self.col)];
+                loop {
+                    let b = (self.pos, self.line, self.col);
+                    match self.match_blk_0() {
+                    Some(_) if self.pos > b.0 => cps.push((self.pos, self.line, self.col)),
+                    _ => break,
+                    }
+                }
+                while let Some(cp) = cps.pop() {
+                    self.pos = cp.0; self.line = cp.1; self.col = cp.2;
+                    if self.match_i_d_alt0(idx + 1) { return true; }
+                }
+                self.pos = s0.0; self.line = s0.1; self.col = s0.2;
+                false
+            }
+            1 => true,
+            _ => unreachable!(),
+        }
+    }
+
+    fn match_w_s(&mut self) -> Option<usize> {
+        let sp = self.pos;
+        let sl = self.line;
+        let sc = self.col;
+        let mut best: Option<(usize, usize, usize)> = None;
+
+        self.pos = sp; self.line = sl; self.col = sc;
+        if self.match_w_s_alt0(0) {
+            let e = self.pos;
+            if best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col));
+            }
+        }
+
+        match best {
+            Some((p, l, c)) => { self.pos = p; self.line = l; self.col = c; Some(p - sp) }
+            None => { self.pos = sp; self.line = sl; self.col = sc; None }
+        }
+    }
+
+    fn match_w_s_alt0(&mut self, idx: usize) -> bool {
+        match idx {
+            0 => {
+                let s0 = (self.pos, self.line, self.col);
+                let b0 = (self.pos, self.line, self.col);
+                match self.match_blk_1() {
+                Some(_) if self.pos > b0.0 => {}
+                _ => {
+                    self.pos = s0.0; self.line = s0.1; self.col = s0.2;
+                    return false;
+                }
+                }
+                let mut cps: Vec<(usize, usize, usize)> = vec![(self.pos, self.line, self.col)];
+                loop {
+                    let b = (self.pos, self.line, self.col);
+                    match self.match_blk_1() {
+                    Some(_) if self.pos > b.0 => cps.push((self.pos, self.line, self.col)),
+                    _ => break,
+                    }
+                }
+                while let Some(cp) = cps.pop() {
+                    self.pos = cp.0; self.line = cp.1; self.col = cp.2;
+                    if self.match_w_s_alt0(idx + 1) { return true; }
+                }
+                self.pos = s0.0; self.line = s0.1; self.col = s0.2;
+                false
+            }
+            1 => true,
+            _ => unreachable!(),
+        }
+    }
+
+    fn match_implicit_h_e_l_l_o(&mut self) -> Option<usize> {
+        let sp = self.pos;
+        let sl = self.line;
+        let sc = self.col;
+        if self.lit("hello") {
+            Some(self.pos - sp)
+        } else {
+            self.pos = sp; self.line = sl; self.col = sc;
+            None
+        }
+    }
+
+    fn try_match_mode_default_mode(&mut self) -> SimpleLexStep {
+        let sp = self.pos;
+        let sl = self.line;
+        let sc = self.col;
+        let mut best: Option<(usize, usize, usize, usize)> = None;
+
+        self.pos = sp; self.line = sl; self.col = sc;
+        if let Some(_len) = self.match_i_d() {
+            let e = self.pos;
+            if e > sp && best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col, 0));
+            }
+        }
+        self.pos = sp; self.line = sl; self.col = sc;
+        if let Some(_len) = self.match_w_s() {
+            let e = self.pos;
+            if e > sp && best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col, 1));
+            }
+        }
+        self.pos = sp; self.line = sl; self.col = sc;
+        if let Some(_len) = self.match_implicit_h_e_l_l_o() {
+            let e = self.pos;
+            if e > sp && best.map_or(true, |b| e > b.0) {
+                best = Some((e, self.line, self.col, 2));
+            }
+        }
+
+        match best {
+            None => { self.pos = sp; self.line = sl; self.col = sc; SimpleLexStep::NoMatch }
+            Some((p, l, c, i)) => {
+                self.pos = p; self.line = l; self.col = c;
+                match i {
+                    0 => {
+                        let text = self.input[sp..p].iter().collect::<String>();
+                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::ID, text, sl, sc))
+                    }
+                    1 => {
+                        SimpleLexStep::Skip
+                    }
+                    2 => {
+                        let text = self.input[sp..p].iter().collect::<String>();
+                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::HELLO, text, sl, sc))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
     }
 
 }

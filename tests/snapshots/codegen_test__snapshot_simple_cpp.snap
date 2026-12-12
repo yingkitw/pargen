@@ -73,24 +73,28 @@ class SimpleLexer {
             int saved_line = line_;
             int saved_col = col_;
             size_t start = pos_;
-            while (pos_ < input_.size() && charInRange(input_[pos_])) { advance(); }
-            if (pos_ == start) { return std::nullopt; }
+            while (pos_ < input_.size() && csMatchID0(input_[pos_])) { advance(); }
+            if (pos_ == start) { pos_ = saved_pos; return std::nullopt; }
             std::string text = input_.substr(start, pos_ - start);
 
             return SimpleToken{SimpleTokenKind::ID, text, saved_line, saved_col};
         }
+
+        bool csMatchID0(char c) const { return ('a' <= c && c <= 'z'); }
 
         std::optional<SimpleToken> tryMatchWS() {
             size_t saved_pos = pos_;
             int saved_line = line_;
             int saved_col = col_;
             size_t start = pos_;
-            while (pos_ < input_.size() && charInRange(input_[pos_])) { advance(); }
-            if (pos_ == start) { return std::nullopt; }
+            while (pos_ < input_.size() && csMatchWS0(input_[pos_])) { advance(); }
+            if (pos_ == start) { pos_ = saved_pos; return std::nullopt; }
             std::string text = input_.substr(start, pos_ - start);
 
             return std::nullopt;
         }
+
+        bool csMatchWS0(char c) const { return c == ' ' || c == '\t' || c == '\n'; }
 
         std::optional<SimpleToken> tryMatchHELLO() {
             size_t saved_pos = pos_;
@@ -166,7 +170,5 @@ class SimpleLexer {
             }
 
         };
-
-        inline bool charInRange(char c) { return false; /* implement based on grammar */ }
 
         #endif /* SIMPLE_PARSER_HPP */

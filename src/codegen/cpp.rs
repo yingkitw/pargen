@@ -45,17 +45,27 @@ fn gen_token_enum(w: &mut super::CodeWriter, name: &str, tokens: &[String], pg: 
     w.line(&format!("enum class {}TokenKind {{", name));
     w.indent();
     for tok in tokens {
-        w.line(&format!("{},", tok));
+        w.line(&format!("{},", cpp_token_ident(tok)));
     }
     for implicit in &pg.implicit_tokens {
         if !tokens.contains(implicit) {
-            w.line(&format!("{},", implicit));
+            w.line(&format!("{},", cpp_token_ident(implicit)));
         }
     }
     w.line("Eof,");
     w.dedent();
     w.line("};");
     w.blank();
+}
+
+/// `enum class` variant names are unprefixed, so token names colliding
+/// with C/C++ macros or keywords must be escaped. `NULL` is the realistic
+/// case (e.g. a `'null'` literal in Java-ish grammars expands to `__null`).
+fn cpp_token_ident(tok: &str) -> String {
+    match tok {
+        "NULL" => "NULLKw".to_string(),
+        _ => tok.to_string(),
+    }
 }
 
 fn gen_token_struct(w: &mut super::CodeWriter, name: &str) {
@@ -175,8 +185,12 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.line("int saved_line = line_;");
     w.line("int saved_col = col_;");
 
+    let mut cs_needed: Vec<ElementKind> = Vec::new();
+    let cs_call = |idx: usize| format!("csMatch{}{}", pascal_case(&rule.name), idx);
+
     if rule.alternatives.len() == 1 && rule.alternatives[0].elements.len() == 1 {
-        match &rule.alternatives[0].elements[0].kind {
+        let elem_kind = rule.alternatives[0].elements[0].kind.clone();
+        match &elem_kind {
             ElementKind::StringLiteral(lit) => {
                 let escaped = escape_string(lit);
                 w.line(&format!("const std::string target = \"{}\";", escaped));
@@ -188,10 +202,12 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                 w.line("std::string text = input_.substr(saved_pos, target.size());");
                 w.line("for (size_t i = 0; i < target.size(); i++) { advance(); }");
             }
-            ElementKind::CharSet(_cs) => {
+            ElementKind::CharSet(_) => {
+                let idx = cs_needed.len();
+                cs_needed.push(elem_kind.clone());
                 w.line("size_t start = pos_;");
-                w.line("while (pos_ < input_.size() && charInRange(input_[pos_])) { advance(); }");
-                w.line("if (pos_ == start) { return std::nullopt; }");
+                w.line(&format!("while (pos_ < input_.size() && {}(input_[pos_])) {{ advance(); }}", cs_call(idx)));
+                w.line("if (pos_ == start) { pos_ = saved_pos; return std::nullopt; }");
                 w.line("std::string text = input_.substr(start, pos_ - start);");
             }
             ElementKind::OneOrMore(block) => {
@@ -199,9 +215,11 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
                     if let Some(elem) = alt.elements.first() {
                         match &elem.kind {
                             ElementKind::CharSet(_) => {
+                                let idx = cs_needed.len();
+                                cs_needed.push(elem.kind.clone());
                                 w.line("size_t start = pos_;");
-                                w.line("while (pos_ < input_.size() && charInRange(input_[pos_])) { advance(); }");
-                                w.line("if (pos_ == start) { return std::nullopt; }");
+                                w.line(&format!("while (pos_ < input_.size() && {}(input_[pos_])) {{ advance(); }}", cs_call(idx)));
+                                w.line("if (pos_ == start) { pos_ = saved_pos; return std::nullopt; }");
                                 w.line("std::string text = input_.substr(start, pos_ - start);");
                             }
                             _ => {
@@ -223,11 +241,22 @@ fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     if rule.is_skip() {
         w.line("return std::nullopt;");
     } else {
-        w.line(&format!("return {}Token{{{name}TokenKind::{rule}, text, saved_line, saved_col}};", name, name = name, rule = rule.name));
+        w.line(&format!("return {}Token{{{name}TokenKind::{rule}, text, saved_line, saved_col}};", name, name = name, rule = cpp_token_ident(&rule.name)));
     }
     w.dedent();
     w.line("}");
     w.blank();
+
+    for (i, kind) in cs_needed.iter().enumerate() {
+        w.line(&format!(
+            "bool {}(char c) const {{ return {}; }}",
+            cs_call(i),
+            cpp_charset_pred(kind)
+        ));
+    }
+    if !cs_needed.is_empty() {
+        w.blank();
+    }
 }
 
 fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str, lit: &str) {
@@ -247,7 +276,7 @@ fn gen_implicit_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str
     w.line("}");
     w.line("std::string text = input_.substr(saved_pos, target.size());");
     w.line("for (size_t i = 0; i < target.size(); i++) { advance(); }");
-    w.line(&format!("return {}Token{{{name}TokenKind::{token}, text, saved_line, saved_col}};", name, name = name, token = token_name));
+    w.line(&format!("return {}Token{{{name}TokenKind::{token}, text, saved_line, saved_col}};", name, name = name, token = cpp_token_ident(token_name)));
     w.dedent();
     w.line("}");
     w.blank();
@@ -340,26 +369,72 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.line("}");
     w.blank();
 
+    // Collect every AltBlock reachable through quantifier/group elements in
+    // parser rules so each gets a `blk<N>` matcher — the parser-side
+    // equivalent of alternative-set backtracking.
+    let mut pblocks: Vec<&AltBlock> = Vec::new();
     for rule in &all_parser_rules {
-        gen_parser_rule_fn(w, name, rule);
+        for alt in &rule.alternatives {
+            collect_alt_blocks(&alt.elements, &mut pblocks);
+        }
     }
+    let pblock_ids: std::collections::HashMap<usize, usize> = pblocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b as *const AltBlock as usize, i))
+        .collect();
+    let pblock_ids = &pblock_ids;
+
+    for rule in &all_parser_rules {
+        gen_parser_rule_fn(w, name, rule, pblock_ids);
+    }
+
+    gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
     w.dedent();
     w.line("};");
     w.blank();
-
-    w.line("inline bool charInRange(char c) { return false; /* implement based on grammar */ }");
-    w.blank();
 }
 
-fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+/// Collect every `AltBlock` reachable through quantifier/group elements.
+fn collect_alt_blocks<'a>(elements: &'a [Element], out: &mut Vec<&'a AltBlock>) {
+    for elem in elements {
+        match &elem.kind {
+            ElementKind::Optional(b)
+            | ElementKind::ZeroOrMore(b)
+            | ElementKind::OneOrMore(b)
+            | ElementKind::Group(b) => {
+                out.push(b);
+                for alt in &b.alternatives {
+                    collect_alt_blocks(&alt.elements, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn gen_parser_rule_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if rule.alternatives.len() > 1 && super::needs_alt_trials(rule) {
+        for (j, alt) in rule.alternatives.iter().enumerate() {
+            gen_parse_alt_fn(w, name, rule, j, alt, block_ids);
+        }
+        gen_parser_trial_fn(w, name, rule);
+        return;
+    }
+
     let method = format!("parse{}", pascal_case(&rule.name));
     w.line(&format!("std::shared_ptr<{}Node> {}() {{", name, method));
     w.indent();
     w.line(&format!("auto node = std::make_shared<{}Node>(\"{}\");", name, rule.name));
 
     if rule.alternatives.len() == 1 {
-        gen_parse_elements(w, name, &rule.alternatives[0].elements);
+        gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line("return node;");
     } else {
         w.line(&format!("switch (current().kind) {{"));
@@ -368,10 +443,10 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
             let first_elem = alt.elements.first();
             let match_arm = if let Some(elem) = first_elem {
                 match &elem.kind {
-                    ElementKind::TokenRef(tok) => format!("case {}TokenKind::{}:", name, eof_aware_token(tok, "Eof")),
+                    ElementKind::TokenRef(tok) => format!("case {}TokenKind::{}:", name, cpp_token_ident(eof_aware_token(tok, "Eof"))),
                     ElementKind::StringLiteral(lit) => {
                         let tok_name = string_literal_to_token_name(lit);
-                        format!("case {}TokenKind::{}:", name, tok_name)
+                        format!("case {}TokenKind::{}:", name, cpp_token_ident(&tok_name))
                     }
                     _ => "default:".to_string(),
                 }
@@ -380,7 +455,7 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
             };
             w.line(&match_arm);
             w.indent();
-            gen_parse_elements(w, name, &alt.elements);
+            gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line("return node;");
             w.dedent();
         }
@@ -397,73 +472,289 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.blank();
 }
 
-fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element]) {
+/// Emit `parse<Rulename>Alt<j>` — a single-alternative attempt for the
+/// backtracking dispatcher. Each attempt builds its own node so a failed
+/// attempt leaves no partial AST behind.
+fn gen_parse_alt_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    idx: usize,
+    alt: &Alternative,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    let method = format!("parse{}Alt{}", pascal_case(&rule.name), idx);
+    w.line(&format!("std::shared_ptr<{}Node> {}() {{", name, method));
+    w.indent();
+    w.line(&format!("auto node = std::make_shared<{}Node>(\"{}\");", name, rule.name));
+    gen_parse_elements(w, name, &alt.elements, block_ids);
+    w.line("return node;");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Viability guard for one alternative: `Some(cond)` when the first element
+/// lets us cheaply reject it (current token kind), `None` when it must
+/// always be attempted (rule refs, blocks, empty alternatives).
+fn alt_viability_cpp(name: &str, alt: &Alternative) -> Option<String> {
+    let elem = alt.elements.first()?;
+    match &elem.kind {
+        ElementKind::TokenRef(tok) => Some(format!(
+            "current().kind == {}TokenKind::{}",
+            name, cpp_token_ident(eof_aware_token(tok, "Eof"))
+        )),
+        ElementKind::StringLiteral(lit) => {
+            let tok_name = string_literal_to_token_name(lit);
+            Some(format!("current().kind == {}TokenKind::{}", name, cpp_token_ident(&tok_name)))
+        }
+        _ => None,
+    }
+}
+
+/// Ordered-backtracking dispatcher: alternatives are tried in declaration
+/// order, each behind a save/restore of `pos_`. The error from the attempt
+/// that reached the furthest position is rethrown.
+fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+    let method = format!("parse{}", pascal_case(&rule.name));
+    w.line(&format!("std::shared_ptr<{}Node> {}() {{", name, method));
+    w.indent();
+    w.line("size_t saved = pos_;");
+    w.line("std::optional<std::runtime_error> bestErr;");
+    w.line("long bestPos = -1;");
+    for (j, _) in rule.alternatives.iter().enumerate() {
+        let attempt = format!("parse{}Alt{}()", pascal_case(&rule.name), j);
+        let emit_trial = |w: &mut super::CodeWriter| {
+            w.line("try {");
+            w.indent();
+            w.line(&format!("return {};", attempt));
+            w.dedent();
+            w.line("} catch (const std::runtime_error& e) {");
+            w.indent();
+            w.line("if ((long)pos_ > bestPos) { bestPos = (long)pos_; bestErr = e; }");
+            w.line("pos_ = saved;");
+            w.dedent();
+            w.line("}");
+        };
+        match alt_viability_cpp(name, &rule.alternatives[j]) {
+            Some(cond) => {
+                w.line(&format!("if ({}) {{", cond));
+                w.indent();
+                emit_trial(w);
+                w.dedent();
+                w.line("}");
+            }
+            None => emit_trial(w),
+        }
+    }
+    w.line("if (bestErr) throw *bestErr;");
+    w.line("throw std::runtime_error(\"Unexpected token\");");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Emit `blk<N>` matchers for parser-side `( ... )` blocks: a dispatcher
+/// that tries alternatives in order (restoring `pos_` on failure, splicing
+/// the winner's children into `node`), plus one `blk<N>Alt<j>` fn per
+/// alternative that builds a fragment node.
+fn gen_parser_block_fns(
+    w: &mut super::CodeWriter,
+    name: &str,
+    blocks: &[&AltBlock],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    w.blank();
+    for (id, block) in blocks.iter().enumerate() {
+        w.line(&format!(
+            "bool blk{}(std::shared_ptr<{}Node>& node) {{",
+            id, name
+        ));
+        w.indent();
+        w.line("size_t saved = pos_;");
+        for j in 0..block.alternatives.len() {
+            w.line("try {");
+            w.indent();
+            w.line(&format!(
+                "auto frag = blk{}Alt{}();",
+                id, j
+            ));
+            w.line("node->children.insert(node->children.end(), frag->children.begin(), frag->children.end());");
+            w.line("return true;");
+            w.dedent();
+            w.line("} catch (const std::runtime_error&) {");
+            w.indent();
+            w.line("pos_ = saved;");
+            w.dedent();
+            w.line("}");
+        }
+        if block.alternatives.is_empty() {
+            w.line("(void)node;");
+        }
+        w.line("return false;");
+        w.dedent();
+        w.line("}");
+        w.blank();
+
+        for (j, alt) in block.alternatives.iter().enumerate() {
+            w.line(&format!(
+                "std::shared_ptr<{}Node> blk{}Alt{}() {{",
+                name, id, j
+            ));
+            w.indent();
+            w.line(&format!("auto node = std::make_shared<{}Node>(\"blk\");", name));
+            gen_parse_elements(w, name, &alt.elements, block_ids);
+            w.line("return node;");
+            w.dedent();
+            w.line("}");
+            w.blank();
+        }
+    }
+}
+
+fn gen_parse_elements(
+    w: &mut super::CodeWriter,
+    name: &str,
+    elements: &[Element],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
     for elem in elements {
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
                 let tok = eof_aware_token(tok, "Eof");
-                w.line(&format!("{{ auto& t = expect({}TokenKind::{});", name, tok));
+                w.line(&format!("{{ auto& t = expect({}TokenKind::{});", name, cpp_token_ident(&eof_aware_token(tok, "Eof").to_string())));
                 w.line(&format!("  auto tn = std::make_shared<{}Node>(\"Token\"); tn->text = t.text; node->add_child(tn); }}", name));
             }
             ElementKind::StringLiteral(lit) => {
                 let tok_name = string_literal_to_token_name(lit);
-                w.line(&format!("{{ auto& t = expect({}TokenKind::{});", name, tok_name));
+                w.line(&format!("{{ auto& t = expect({}TokenKind::{});", name, cpp_token_ident(&tok_name)));
                 w.line(&format!("  auto tn = std::make_shared<{}Node>(\"Token\"); tn->text = t.text; node->add_child(tn); }}", name));
             }
             ElementKind::RuleRef(r) => {
                 w.line(&format!("node->add_child(parse{}());", pascal_case(r)));
             }
             ElementKind::Optional(block) => {
-                w.line("{");
-                w.indent();
-                w.line("size_t saved = pos_;");
-                w.line("try {");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("} catch (...) { pos_ = saved; }");
-                w.dedent();
-                w.line("}");
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("blk{}(node);", id));
             }
             ElementKind::ZeroOrMore(block) => {
+                let id = block_ids[&(block as *const AltBlock as usize)];
                 w.line("while (true) {");
                 w.indent();
-                w.line("size_t saved = pos_;");
-                w.line("try {");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("} catch (...) { pos_ = saved; break; }");
+                w.line("size_t s = pos_;");
+                w.line(&format!("if (!blk{}(node)) break;", id));
+                w.line("if (pos_ == s) break;");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::OneOrMore(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("if (!blk{}(node)) {{", id));
+                w.indent();
+                w.line("auto& cur = current();");
+                w.line("throw std::runtime_error(\"Unexpected token at line \" + std::to_string(cur.line));");
+                w.dedent();
+                w.line("}");
                 w.line("while (true) {");
                 w.indent();
-                w.line("size_t saved = pos_;");
-                w.line("try {");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("} catch (...) { pos_ = saved; break; }");
+                w.line("size_t s = pos_;");
+                w.line(&format!("if (!blk{}(node)) break;", id));
+                w.line("if (pos_ == s) break;");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::Group(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
+                if block.alternatives.len() == 1 {
+                    gen_parse_elements(w, name, &block.alternatives[0].elements, block_ids);
+                } else {
+                    let id = block_ids[&(block as *const AltBlock as usize)];
+                    w.line(&format!("if (!blk{}(node)) {{", id));
+                    w.indent();
+                    w.line("auto& cur = current();");
+                    w.line("throw std::runtime_error(\"Unexpected token at line \" + std::to_string(cur.line));");
+                    w.dedent();
+                    w.line("}");
                 }
             }
             _ => {}
         }
+    }
+}
+
+fn cpp_charset_pred(kind: &ElementKind) -> String {
+    match kind {
+        ElementKind::CharSet(cs) => cpp_charset_expr(cs),
+        ElementKind::StringLiteral(s) => match s.chars().next() {
+            Some(c) => format!("c == {}", cpp_char_lit_char(c)),
+            None => "false".to_string(),
+        },
+        ElementKind::Range(a, b) => {
+            format!("({} <= c && c <= {})", cpp_char_lit(a), cpp_char_lit(b))
+        }
+        ElementKind::Dot => "true".to_string(),
+        ElementKind::Not(inner) => format!("!({})", cpp_charset_pred(inner)),
+        ElementKind::Group(block) => {
+            let parts: Vec<String> = block
+                .alternatives
+                .iter()
+                .map(|alt| {
+                    if alt.elements.len() == 1 {
+                        cpp_charset_pred(&alt.elements[0].kind)
+                    } else {
+                        "false".to_string()
+                    }
+                })
+                .collect();
+            format!("({})", parts.join(" || "))
+        }
+        _ => "false".to_string(),
+    }
+}
+
+fn cpp_charset_expr(cs: &CharSetDef) -> String {
+    let range_check = |r: &CharRange| -> String {
+        if r.start == r.end {
+            format!("c == {}", cpp_char_lit_char(r.start))
+        } else {
+            format!("({} <= c && c <= {})", cpp_char_lit_char(r.start), cpp_char_lit_char(r.end))
+        }
+    };
+
+    let mut buf = String::new();
+    for (i, r) in cs.ranges.iter().enumerate() {
+        if i > 0 {
+            buf.push_str(" || ");
+        }
+        buf.push_str(&range_check(r));
+    }
+    if cs.ranges.is_empty() {
+        buf.push_str("false");
+    }
+    if cs.negated {
+        return format!("!({})", buf);
+    }
+    buf
+}
+
+fn cpp_char_lit(content: &str) -> String {
+    match content.chars().next() {
+        Some(c) => cpp_char_lit_char(c),
+        None => "'\\uFFFD'".to_string(),
+    }
+}
+
+fn cpp_char_lit_char(c: char) -> String {
+    match c {
+        '\\' => "'\\\\'".to_string(),
+        '\'' => "'\\\''".to_string(),
+        '\n' => "'\\n'".to_string(),
+        '\r' => "'\\r'".to_string(),
+        '\t' => "'\\t'".to_string(),
+        '\0' => "'\\0'".to_string(),
+        c if (c as u32) < 0x20 || (c as u32) > 0x7E => format!("(char)0x{:02X}", c as u32),
+        c => format!("'{}'", c),
     }
 }

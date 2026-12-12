@@ -114,6 +114,67 @@ when the header itself could not be parsed. The CLI `check` and `generate`
 commands use this API; their output lists every diagnostic with severity,
 location, and note.
 
+### Generated Lexer Runtime (Rust target)
+
+The Rust lexer is a backtracking matcher, not a table or regex engine.
+For every alternative set — each lexer rule's alternatives and each
+`( ... )` group's alternatives — codegen emits:
+
+- `match_<set>(&mut self) -> Option<usize>`: tries every alternative
+  from the same position, keeps the **longest** end position (ties →
+  earliest alternative), restores `pos`/`line`/`col` on failure.
+- `match_<set>_alt<j>(&mut self, idx: usize) -> bool`: recursive
+  sequence matcher; arm `idx` handles element `idx` and tail-calls
+  `idx + 1` (`elements.len()` returns `true`).
+
+Quantified elements (`X*`, `X+`, `X?`) push `(pos, line, col)`
+checkpoints after each greedy iteration, then retry the continuation
+from most iterations to fewest — this is what lets `'"' (ESC|SAFE)* '"'`
+hand the closing quote back to the trailing literal. Elements match via
+`lit()` (literal strings), `class1()` (single char against a predicate:
+charset/range/`.`/`~`-complement), or nested `match_*` calls (fragments
+and rule refs, including implicit literal tokens).
+
+Mode dispatch (`try_match_mode_<mode>`) trials **every** non-fragment
+rule in the mode — skip rules included — plus implicit literals in the
+default mode, picks the longest match with rule-order tie-breaks, then
+applies the winner's `->` commands (`skip` → `LexStep::Skip`,
+`type(X)` → token-kind override, `mode`/`pushMode`/`popMode` → mode
+stack) and returns `LexStep::{Token, Skip, NoMatch}`. There is no
+implicit whitespace skipping: `WS: ... -> skip` rules do the work, so
+grammars without one correctly fail on whitespace.
+
+### Generated Parser Runtime (all imperative targets)
+
+Parser-rule dispatch is ordered backtracking, not first-token switch.
+`codegen::needs_alt_trials` decides per rule: when alternatives can
+share a prefix (common first token, `RuleRef`-first, block-first, or
+empty alternatives), codegen emits:
+
+- `parse_<R>Alt<j>` — one fn per alternative, each building its own
+  node so a failed attempt leaves no partial AST.
+- `parse_<R>` — a dispatcher that saves the token cursor, tries
+  alternatives in declaration order, restores on failure, and rethrows
+  (or returns the best-position error in C) the error from the
+  furthest-reaching attempt. Token/literal-first alternatives get a
+  cheap viability guard on `current().kind`; `RuleRef`/block-first
+  alternatives are always attempted (Rust additionally emits
+  `is_<r>_first` FIRST-set guards where the set exists).
+
+`( ... )` block elements (`?`/`*`/`+`/group) get the same treatment one
+level down: `blk<N>`/`__blk_<id>` matchers try the block's alternatives
+in order with cursor restore and splice the winner's children into the
+parent node; `blk<N>Alt<j>` fns build fragment nodes. This replaced
+earlier code that captured `saved` but never restored it and
+concatenated *all* block alternatives sequentially — broken in every
+target.
+
+Error models differ per target: exceptions (Java/C++), error returns
+(Go/Rust/TypeScript/Python), and a `failed` flag + `err_line`/`err_col`
+on the parser struct (C — `parser_expect` no longer calls `exit(1)`).
+Tree-sitter needs none of this: its GLR `choice()` handles ambiguity
+natively.
+
 ---
 
 ## Core Types
@@ -413,10 +474,10 @@ Tests are organized by scope:
 | `src/core/error.rs` (`#[cfg(test)]`) | 20 | Display, IO conversion, serde round-trip, clone/equality, ErrorBag + Diagnostic builders |
 | `src/grammar/ast.rs` (`#[cfg(test)]`) | 11 | Semantic-predicate detection, lexer-channel detection, mode dedup, serde shapes |
 | `tests/integration_test.rs` | 41 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar, `import`/`tokenVocab` dep resolution |
-| `tests/codegen_test.rs` | 29 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests |
+| `tests/codegen_test.rs` | 38 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests, lexer-engine structure tests, trial-dispatch/block-matcher tests per target |
 | `tests/bench_smoke.rs` | 3 | Smoke-tests the public API the criterion benches depend on (`parse_grammar_source`, `parse_grammar_source_detailed`, `ProcessedGrammar::process`, `codegen::get_generator`). Ensures a regression in those APIs surfaces in `cargo test`, not only `cargo bench`. |
 
-**203 tests total**, all run with `cargo test`.
+**212 tests total**, all run with `cargo test`.
 
 ---
 
@@ -470,8 +531,8 @@ Codegen is ~58× slower than parsing — the dominant cost is `String` allocatio
 3. **Lexer modes & channels**: lexer `mode` declarations are parsed and the Rust target emits mode-aware dispatch. The other 7 targets still treat all rules as default-mode. Channel support (`-> channel(HIDDEN)`) is detected and surfaced via `Grammar::channels()` (CLI + MCP), but generated parsers do not route tokens by channel — full routing requires touching every generated `parse_<rule>` plus the lexer's token-emit loop.
 4. **Semantic predicates**: `{ ... }?` predicates are detected and exposed by `Grammar::predicates()` (with CLI/MCP surfacing), but generated parsers do not execute them to disambiguate alternatives. Full enforcement requires threading a predicate solver through every `parse_<rule>` call — deferred to a future iteration.
 5. **`parse` CLI command**: placeholder — requires a generated parser to actually parse input text.
-5a. **Generated lexers only handle single-element rules correctly**: `gen_lexer_match_fn` (all targets) has a fast path for a lone `StringLiteral`, `CharSet`, or `OneOrMore` element; every other shape — sequences like `'"' (ESC | SAFECODEPOINT)* '"'`, multi-alternative rules, `Optional`/`ZeroOrMore` blocks, fragment `RuleRef`s — falls through to a "consume all remaining input" stub. Generated code *compiles* (verified against real grammars-v4 samples: JSON, Java8Lexer, CPP14Lexer, CSharpLexer, Python3Lexer) but multi-element lexer rules tokenize incorrectly. A real lexer engine (sequence/block matching with pos restore, fragment inlining, ANTLR longest-match + rule-priority dispatch, mode commands) is required for semantic parity — tracked in TODO.
-5b. **Parser-rule dispatch gaps**: alternatives whose first element is a `RuleRef` are guarded by `is_{rule}_first()` FIRST-set predicates — emitted only by the Rust target. Go/TypeScript/Java/C/C++ emit a catch-all `default:`/`else:` arm per such alternative, which produces multiple `default` clauses (compile error in Go/Java/C/C++) or shadowed arms. Alternatives sharing a common first token (e.g. `'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels in switch-based targets and unreachable patterns in Rust — correct parsing needs prefix merging or backtracking. (`tokenVocab`/`import` merging is now implemented via `resolve_grammar_deps` — see Public API.)
+5a. **Generated lexers — Rust target has a real engine; other targets do not**: the Rust target emits a backtracking lexer — `match_<set>` dispatchers pick the longest alternative match, `match_<set>_alt<j>(idx)` sequence functions handle every element kind (literals, charsets, ranges, `.`, `~` complements, fragment `RuleRef`s), quantified blocks `( ... )*`/`+`/`?` record checkpoints and backtrack into the continuation (required for `'"' (ESC|SAFE)* '"'` to give the closing quote back), mode dispatch tries every rule in the mode plus implicit literals and applies `skip`/`type`/`mode`/`pushMode`/`popMode` commands (with a real mode stack). Verified end-to-end: JSON.g4 and Java8Lexer tokenize real input correctly. **Go/TypeScript/Python/Java/C/C++/Tree-sitter still emit the old single-element `try_match_*` stubs** — multi-element rules fall through to a consume-all-input fallback and dispatch is first-match, not longest-match (tracked as TODO item 28).
+5b. **Parser-rule dispatch — resolved (TODO item 26)**: all 7 imperative targets now emit ordered-backtracking dispatch (`parse_<R>Alt<j>` attempt fns + save/restore dispatcher) for rules whose alternatives can share a prefix, and `blk<N>` matchers for `( ... )` block elements (previously broken in every target — `Optional` never restored on error, `ZeroOrMore`/`OneOrMore`/`Group` concatenated all alternatives). `RuleRef`-first alternatives are always attempted behind the dispatcher; Rust additionally uses `is_<r>_first` FIRST-set guards. C uses a `p->failed` flag instead of exceptions. Remaining gap: ANTLR ALL(*)/longest-match disambiguation and semantic predicates are still deferred — trials are ordered-first-match, not full ALL(*).
 6. **Generated Rust lexer position-restore (investigated, benign)**: `src/codegen/rust.rs::gen_lexer_match_fn` emits four `return None;` paths that don't explicitly restore `self.pos = saved_pos`. Investigation (2026-10-13) showed this is benign today: `peek_at` doesn't advance `self.pos`, and the `len == 0` branch only fires at EOF where `self.pos == input.len()` already. `gen_lexer_element_match` (a sibling path used inside OneOrMore blocks) does emit the restore because it can run in a context where partially-advanced state would matter, but that path was also unused-by-current-tests. No fix applied — per Mature Module Policy, drive-by changes to mature modules need a concrete reproducer. Re-evaluate if a future codegen path starts exercising peek_at-with-side-effects or a non-EOF `len == 0` branch.
 7. **`channels { HIDDEN }` declaration block**: FIXED (2026-12) — the lexer now emits `Lbrace`/`Rbrace` after `options`/`channels`/`tokens` keywords instead of slurping `{ ... }` as an `Action`, so declaration blocks parse via the strict path.
 

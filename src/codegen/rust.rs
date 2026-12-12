@@ -92,12 +92,37 @@ fn gen_token_struct(w: &mut super::CodeWriter, name: &str) {
 }
 
 fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes: &[String]) {
+    // Collect every AltBlock reachable through quantifier/group elements
+    // so each gets a `match_blk_<id>` matcher fn. Blocks inside `~(...)`
+    // complements are inlined as char predicates and are not collected.
+    let mut blocks: Vec<&AltBlock> = Vec::new();
+    for rule in pg.lexer_rules() {
+        for alt in &rule.alternatives {
+            collect_alt_blocks(&alt.elements, &mut blocks);
+        }
+    }
+    let block_ids: std::collections::HashMap<usize, usize> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b as *const AltBlock as usize, i))
+        .collect();
+    let block_ids = &block_ids;
+
     w.line("#[derive(Debug, Clone, Copy, PartialEq, Eq)]");
     w.line(&format!("pub enum {}LexerMode {{", name));
     w.indent();
     for mode in modes {
         w.line(&format!("{},", mode));
     }
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    w.line(&format!("enum {}LexStep {{", name));
+    w.indent();
+    w.line("NoMatch,");
+    w.line("Skip,");
+    w.line(&format!("Token({}Token),", name));
     w.dedent();
     w.line("}");
     w.blank();
@@ -109,6 +134,7 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.line("line: usize,");
     w.line("col: usize,");
     w.line(&format!("mode: {}LexerMode,", name));
+    w.line(&format!("mode_stack: Vec<{}LexerMode>,", name));
     w.dedent();
     w.line("}");
     w.blank();
@@ -118,7 +144,7 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.line("pub fn new(input: &str) -> Self {");
     w.indent();
     w.line(&format!(
-        "Self {{ input: input.chars().collect(), pos: 0, line: 1, col: 1, mode: {}LexerMode::{} }}",
+        "Self {{ input: input.chars().collect(), pos: 0, line: 1, col: 1, mode: {}LexerMode::{}, mode_stack: Vec::new() }}",
         name, DEFAULT_MODE
     ));
     w.dedent();
@@ -130,29 +156,26 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.line("let mut tokens = Vec::new();");
     w.line("while self.pos < self.input.len() {");
     w.indent();
-    w.line("let c = self.input[self.pos];");
-    w.line("if c.is_whitespace() {");
-    w.indent();
-    w.line("self.advance();");
-    w.line("continue;");
-    w.dedent();
-    w.line("}");
-
-    w.line("if let Some(token) = match self.mode {");
+    w.line("let step = match self.mode {");
     w.indent();
     for mode in modes {
         let mode_fn = format!("try_match_mode_{}", mode.to_ascii_lowercase());
         w.line(&format!("{}LexerMode::{} => self.{}(),", name, mode, mode_fn));
     }
     w.dedent();
-    w.line("} {");
+    w.line("};");
+    w.line("match step {");
     w.indent();
-    w.line("tokens.push(token);");
-    w.line("continue;");
+    w.line(&format!("{}LexStep::Token(t) => tokens.push(t),", name));
+    w.line(&format!("{}LexStep::Skip => {{}}", name));
+    w.line(&format!("{}LexStep::NoMatch => {{", name));
+    w.indent();
+    w.line("let c = self.input[self.pos];");
+    w.line(&format!("return Err({}LexError::UnexpectedChar(c, self.line, self.col));", name));
     w.dedent();
     w.line("}");
-
-    w.line(&format!("return Err({}LexError::UnexpectedChar(c, self.line, self.col));", name));
+    w.dedent();
+    w.line("}");
     w.dedent();
     w.line("}");
     w.blank();
@@ -197,15 +220,41 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.line("}");
     w.blank();
 
+    w.line("fn lit(&mut self, s: &str) -> bool {");
+    w.indent();
+    w.line("for (i, c) in s.chars().enumerate() {");
+    w.indent();
+    w.line("if self.peek_at(i) != Some(c) { return false; }");
+    w.dedent();
+    w.line("}");
+    w.line("for _ in s.chars() { self.advance(); }");
+    w.line("true");
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    w.line("fn class1(&mut self, f: impl Fn(char) -> bool) -> bool {");
+    w.indent();
+    w.line("match self.peek() {");
+    w.indent();
+    w.line("Some(c) if f(c) => { self.advance(); true }");
+    w.line("_ => false,");
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    for (i, block) in blocks.iter().enumerate() {
+        gen_altset(w, pg, &format!("blk_{}", i), &block.alternatives, block_ids);
+    }
+
     for rule in pg.lexer_rules() {
-        if rule.is_fragment {
-            continue;
-        }
-        gen_lexer_match_fn(w, name, rule, pg);
+        gen_altset(w, pg, &snake_case(&rule.name), &rule.alternatives, block_ids);
     }
 
     for (tok_name, lit) in &pg.implicit_literals {
-        gen_implicit_token_match_fn(w, name, tok_name, lit);
+        gen_implicit_matcher(w, tok_name, lit);
     }
 
     for mode in modes {
@@ -217,124 +266,474 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.blank();
 }
 
+/// Collect every `AltBlock` reachable through quantifier/group elements.
+fn collect_alt_blocks<'a>(elements: &'a [Element], out: &mut Vec<&'a AltBlock>) {
+    for elem in elements {
+        match &elem.kind {
+            ElementKind::Optional(b)
+            | ElementKind::ZeroOrMore(b)
+            | ElementKind::OneOrMore(b)
+            | ElementKind::Group(b) => {
+                out.push(b);
+                for alt in &b.alternatives {
+                    collect_alt_blocks(&alt.elements, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Emit a matcher pair for one alternative set (a lexer rule's
+/// alternatives or a `( ... )` block's alternatives):
+///
+/// - `fn match_<set>(&mut self) -> Option<usize>` — tries every
+///   alternative from the same start position and keeps the LONGEST
+///   match (ANTLR lexer semantics); ties go to the earliest alternative.
+///   Returns the consumed length and leaves `pos`/`line`/`col` at the
+///   end of the match; on failure restores all three and returns `None`.
+/// - `fn match_<set>_alt<j>(&mut self, idx: usize) -> bool` — recursive
+///   sequence matcher for alternative `j`. `idx` is the element index;
+///   quantifier elements record checkpoints and backtrack into the
+///   continuation (`idx + 1`) from most iterations to fewest, which is
+///   what lets `'"' (ESC|SAFE)* '"'` give the closing quote back to the
+///   trailing literal.
+fn gen_altset(
+    w: &mut super::CodeWriter,
+    pg: &ProcessedGrammar,
+    set_name: &str,
+    alternatives: &[Alternative],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    w.line(&format!("fn match_{}(&mut self) -> Option<usize> {{", set_name));
+    w.indent();
+    w.line("let sp = self.pos;");
+    w.line("let sl = self.line;");
+    w.line("let sc = self.col;");
+    w.line("let mut best: Option<(usize, usize, usize)> = None;");
+    w.blank();
+    for j in 0..alternatives.len() {
+        w.line("self.pos = sp; self.line = sl; self.col = sc;");
+        w.line(&format!("if self.match_{}_alt{}(0) {{", set_name, j));
+        w.indent();
+        w.line("let e = self.pos;");
+        w.line("if best.map_or(true, |b| e > b.0) {");
+        w.indent();
+        w.line("best = Some((e, self.line, self.col));");
+        w.dedent();
+        w.line("}");
+        w.dedent();
+        w.line("}");
+    }
+    w.blank();
+    w.line("match best {");
+    w.indent();
+    w.line("Some((p, l, c)) => { self.pos = p; self.line = l; self.col = c; Some(p - sp) }");
+    w.line("None => { self.pos = sp; self.line = sl; self.col = sc; None }");
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    for (j, alt) in alternatives.iter().enumerate() {
+        gen_alt_seq_fn(w, pg, set_name, j, &alt.elements, block_ids);
+    }
+}
+
+/// Emit `fn match_<set>_alt<j>(&mut self, idx: usize) -> bool` — a
+/// `match idx` dispatch over element positions. Arm `elements.len()`
+/// is the successful terminal (`true`).
+fn gen_alt_seq_fn(
+    w: &mut super::CodeWriter,
+    pg: &ProcessedGrammar,
+    set_name: &str,
+    alt_idx: usize,
+    elements: &[Element],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    let fn_name = format!("match_{}_alt{}", set_name, alt_idx);
+    let cont = format!("self.match_{}_alt{}(idx + 1)", set_name, alt_idx);
+    w.line(&format!("fn {}(&mut self, idx: usize) -> bool {{", fn_name));
+    w.indent();
+    w.line("match idx {");
+    w.indent();
+    for (i, elem) in elements.iter().enumerate() {
+        w.line(&format!("{} => {{", i));
+        w.indent();
+        gen_seq_element(w, pg, elem, &cont, block_ids);
+        w.dedent();
+        w.line("}");
+    }
+    w.line(&format!("{} => true,", elements.len()));
+    w.line("_ => unreachable!(),");
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Emit the body of one `match idx` arm: statements that either
+/// `return false` on element failure or fall through to `cont` (the
+/// continuation call), which is emitted as the arm's tail expression.
+fn gen_seq_element(
+    w: &mut super::CodeWriter,
+    pg: &ProcessedGrammar,
+    elem: &Element,
+    cont: &str,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    match &elem.kind {
+        ElementKind::Action(_) | ElementKind::Predicate(_) => {
+            w.line(cont);
+        }
+        ElementKind::StringLiteral(s) => {
+            w.line(&format!("if !self.lit(\"{}\") {{ return false; }}", escape_string(s)));
+            w.line(cont);
+        }
+        ElementKind::CharSet(cs) => {
+            let pred = charset_match_expr(cs);
+            w.line(&format!("if !self.class1(|c| {}) {{ return false; }}", pred));
+            w.line(cont);
+        }
+        ElementKind::Range(a, b) => {
+            w.line(&format!(
+                "if !self.class1(|c| ({}..={}).contains(&c)) {{ return false; }}",
+                rust_char_lit(a),
+                rust_char_lit(b)
+            ));
+            w.line(cont);
+        }
+        ElementKind::Dot => {
+            w.line("if !self.class1(|_| true) { return false; }");
+            w.line(cont);
+        }
+        ElementKind::Not(inner) => {
+            let pred = char_set_pred(inner);
+            w.line(&format!("if !self.class1(|c| !({})) {{ return false; }}", pred));
+            w.line(cont);
+        }
+        ElementKind::RuleRef(r) | ElementKind::TokenRef(r) => {
+            match resolve_lexer_ref(pg, r) {
+                Some(target) => {
+                    w.line(&format!("if self.{}().is_none() {{ return false; }}", target));
+                    w.line(cont);
+                }
+                None => {
+                    // Reference to a token with no lexer rule — the
+                    // alternative can never match.
+                    w.line("false");
+                }
+            }
+        }
+        ElementKind::Group(block) => {
+            let id = block_ids[&(block as *const AltBlock as usize)];
+            w.line(&format!("if self.match_blk_{}().is_none() {{ return false; }}", id));
+            w.line(cont);
+        }
+        ElementKind::Optional(block) => {
+            let id = block_ids[&(block as *const AltBlock as usize)];
+            w.line("let s0 = (self.pos, self.line, self.col);");
+            w.line(&format!("if self.match_blk_{}().is_some() {{", id));
+            w.indent();
+            w.line(&format!("if {} {{ return true; }}", cont));
+            w.line("self.pos = s0.0; self.line = s0.1; self.col = s0.2;");
+            w.dedent();
+            w.line("}");
+            w.line(cont);
+        }
+        ElementKind::ZeroOrMore(block) => {
+            let id = block_ids[&(block as *const AltBlock as usize)];
+            gen_quantified(w, id, cont, false);
+        }
+        ElementKind::OneOrMore(block) => {
+            let id = block_ids[&(block as *const AltBlock as usize)];
+            gen_quantified(w, id, cont, true);
+        }
+    }
+}
+
+/// Emit a greedy quantified block (`X*` / `X+`) with checkpoint
+/// backtracking: consume as many iterations as possible while they
+/// make progress, then retry the continuation (`cont`) from the most
+/// iterations down to the fewest. `required` demands at least one
+/// iteration (`X+`); otherwise zero is allowed (`X*`).
+fn gen_quantified(w: &mut super::CodeWriter, block_id: usize, cont: &str, required: bool) {
+    w.line("let s0 = (self.pos, self.line, self.col);");
+    if required {
+        w.line("let b0 = (self.pos, self.line, self.col);");
+        w.line(&format!("match self.match_blk_{}() {{", block_id));
+        w.line("Some(_) if self.pos > b0.0 => {}");
+        w.line("_ => {");
+        w.indent();
+        w.line("self.pos = s0.0; self.line = s0.1; self.col = s0.2;");
+        w.line("return false;");
+        w.dedent();
+        w.line("}");
+        w.line("}");
+    }
+    if required {
+        w.line("let mut cps: Vec<(usize, usize, usize)> = vec![(self.pos, self.line, self.col)];");
+    } else {
+        w.line("let mut cps: Vec<(usize, usize, usize)> = vec![s0];");
+    }
+    w.line("loop {");
+    w.indent();
+    w.line("let b = (self.pos, self.line, self.col);");
+    w.line(&format!("match self.match_blk_{}() {{", block_id));
+    w.line("Some(_) if self.pos > b.0 => cps.push((self.pos, self.line, self.col)),");
+    w.line("_ => break,");
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.line("while let Some(cp) = cps.pop() {");
+    w.indent();
+    w.line("self.pos = cp.0; self.line = cp.1; self.col = cp.2;");
+    w.line(&format!("if {} {{ return true; }}", cont));
+    w.dedent();
+    w.line("}");
+    w.line("self.pos = s0.0; self.line = s0.1; self.col = s0.2;");
+    w.line("false");
+}
+
+/// Resolve a `RuleRef`/`TokenRef` inside a lexer rule to the matcher
+/// fn that implements it: another lexer rule's `match_<name>`, or an
+/// implicit literal token's `match_implicit_<name>`.
+fn resolve_lexer_ref(pg: &ProcessedGrammar, name: &str) -> Option<String> {
+    if pg
+        .grammar
+        .find_rule(name)
+        .is_some_and(|r| r.is_lexer_rule())
+    {
+        return Some(format!("match_{}", snake_case(name)));
+    }
+    if pg.implicit_literals.iter().any(|(n, _)| n == name) {
+        return Some(format!("match_implicit_{}", snake_case(name)));
+    }
+    None
+}
+
+/// Build the single-char predicate expression (over binding `c`) for
+/// the operand of a `~` complement. Multi-element groups degrade to
+/// `false` per alternative — ANTLR only allows set operands here anyway.
+fn char_set_pred(kind: &ElementKind) -> String {
+    match kind {
+        ElementKind::CharSet(cs) => charset_match_expr(cs),
+        ElementKind::StringLiteral(s) => match s.chars().next() {
+            Some(c) => format!("c == {}", rust_char_lit_char(c)),
+            None => "false".to_string(),
+        },
+        ElementKind::Range(a, b) => {
+            format!("({}..={}).contains(&c)", rust_char_lit(a), rust_char_lit(b))
+        }
+        ElementKind::Dot => "true".to_string(),
+        ElementKind::Not(inner) => format!("!({})", char_set_pred(inner)),
+        ElementKind::Group(block) => {
+            let parts: Vec<String> = block
+                .alternatives
+                .iter()
+                .map(|alt| {
+                    if alt.elements.len() == 1 {
+                        char_set_pred(&alt.elements[0].kind)
+                    } else {
+                        "false".to_string()
+                    }
+                })
+                .collect();
+            format!("({})", parts.join(" || "))
+        }
+        _ => "false".to_string(),
+    }
+}
+
+/// Render a `.g4` literal's cooked content (a `String` holding the
+/// actual character(s)) as a Rust `char` literal for range endpoints.
+fn rust_char_lit(content: &str) -> String {
+    match content.chars().next() {
+        Some(c) => rust_char_lit_char(c),
+        None => "'\\u{FFFD}'".to_string(),
+    }
+}
+
+/// Render a `char` as a Rust `char` literal, escaping control and
+/// non-ASCII characters.
+fn rust_char_lit_char(c: char) -> String {
+    match c {
+        '\\' => "'\\\\'".to_string(),
+        '\'' => "'\\''".to_string(),
+        '\n' => "'\\n'".to_string(),
+        '\r' => "'\\r'".to_string(),
+        '\t' => "'\\t'".to_string(),
+        '\0' => "'\\0'".to_string(),
+        c if (c as u32) < 0x20 => format!("'\\u{{{:02X}}}'", c as u32),
+        c if (c as u32) > 0x7E => format!("'\\u{{{:X}}}'", c as u32),
+        c => format!("'{}'", c),
+    }
+}
+
+/// Emit `fn match_implicit_<tok>` for a literal that appears in parser
+/// rules but has no lexer rule. These compete in the default-mode
+/// dispatch after all explicit rules (ANTLR gives implicit tokens the
+/// lowest lexer priority).
+fn gen_implicit_matcher(w: &mut super::CodeWriter, tok_name: &str, lit: &str) {
+    let fn_name = format!("match_implicit_{}", snake_case(tok_name));
+    w.line(&format!("fn {}(&mut self) -> Option<usize> {{", fn_name));
+    w.indent();
+    w.line("let sp = self.pos;");
+    w.line("let sl = self.line;");
+    w.line("let sc = self.col;");
+    w.line(&format!("if self.lit(\"{}\") {{", escape_string(lit)));
+    w.indent();
+    w.line("Some(self.pos - sp)");
+    w.dedent();
+    w.line("} else {");
+    w.indent();
+    w.line("self.pos = sp; self.line = sl; self.col = sc;");
+    w.line("None");
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// What a mode-dispatch candidate resolves to when it wins.
+enum DispatchCand<'a> {
+    /// An explicit lexer rule — winner arm applies its `->` commands.
+    Rule(&'a Rule),
+    /// An implicit literal token (default mode only).
+    Lit(&'a str),
+}
+
+/// Emit `fn try_match_mode_<mode>` implementing ANTLR's lexer dispatch:
+/// every non-fragment rule in the mode (plus implicit literals in the
+/// default mode) is trial-matched from the same position; the LONGEST
+/// match wins, ties break by rule order. The winner's `->` commands
+/// (`skip`, `type(X)`, `mode(X)`, `pushMode(X)`, `popMode`) are applied
+/// before returning the step.
 fn gen_mode_dispatch(
     w: &mut super::CodeWriter,
     name: &str,
     pg: &ProcessedGrammar,
     mode: &str,
 ) {
-    let mode_owned: Option<&str> = if mode == DEFAULT_MODE { None } else { Some(mode) };
+    let mode_opt = if mode == DEFAULT_MODE { None } else { Some(mode) };
     let fn_name = format!("try_match_mode_{}", mode.to_ascii_lowercase());
-    w.line(&format!("fn {}(&mut self) -> Option<{}Token> {{", fn_name, name));
-    w.indent();
 
-    let mut any = false;
-    for rule in pg.grammar.lexer_rules_in_mode(mode_owned) {
-        if rule.is_fragment || rule.is_skip() {
-            continue;
+    let mut cands: Vec<DispatchCand> = Vec::new();
+    for rule in pg.grammar.lexer_rules_in_mode(mode_opt) {
+        if !rule.is_fragment {
+            cands.push(DispatchCand::Rule(rule));
         }
-        any = true;
-        let try_match_fn = format!("try_match_{}", snake_case(&rule.name));
-        w.line(&format!("if let Some(token) = self.{}() {{", try_match_fn));
+    }
+    if mode == DEFAULT_MODE {
+        for (tok, _) in &pg.implicit_literals {
+            cands.push(DispatchCand::Lit(tok.as_str()));
+        }
+    }
+
+    w.line(&format!("fn {}(&mut self) -> {}LexStep {{", fn_name, name));
+    w.indent();
+    w.line("let sp = self.pos;");
+    w.line("let sl = self.line;");
+    w.line("let sc = self.col;");
+    w.line("let mut best: Option<(usize, usize, usize, usize)> = None;");
+    w.blank();
+
+    for (idx, cand) in cands.iter().enumerate() {
+        let matcher = match cand {
+            DispatchCand::Rule(r) => format!("match_{}", snake_case(&r.name)),
+            DispatchCand::Lit(t) => format!("match_implicit_{}", snake_case(t)),
+        };
+        w.line("self.pos = sp; self.line = sl; self.col = sc;");
+        w.line(&format!("if let Some(_len) = self.{}() {{", matcher));
         w.indent();
-        for cmd in &rule.commands {
-            if let Some(target_mode) = mode_target(cmd) {
-                w.line(&format!("self.mode = {}LexerMode::{};", name, target_mode));
-                break;
-            }
-        }
-        w.line("return Some(token);");
+        w.line("let e = self.pos;");
+        w.line("if e > sp && best.map_or(true, |b| e > b.0) {");
+        w.indent();
+        w.line(&format!("best = Some((e, self.line, self.col, {}));", idx));
+        w.dedent();
+        w.line("}");
         w.dedent();
         w.line("}");
     }
+    w.blank();
 
-    let _ = any;
-    w.line("None");
+    w.line("match best {");
+    w.indent();
+    w.line(&format!(
+        "None => {{ self.pos = sp; self.line = sl; self.col = sc; {}LexStep::NoMatch }}",
+        name
+    ));
+    w.line("Some((p, l, c, i)) => {");
+    w.indent();
+    w.line("self.pos = p; self.line = l; self.col = c;");
+    w.line("match i {");
+    w.indent();
+    for (idx, cand) in cands.iter().enumerate() {
+        w.line(&format!("{} => {{", idx));
+        w.indent();
+        match cand {
+            DispatchCand::Rule(rule) => {
+                for cmd in &rule.commands {
+                    match cmd.name.as_str() {
+                        "pushMode" => {
+                            if let Some(m) = &cmd.arg {
+                                w.line(&format!(
+                                    "self.mode_stack.push(self.mode); self.mode = {}LexerMode::{};",
+                                    name, m
+                                ));
+                            }
+                        }
+                        "mode" => {
+                            if let Some(m) = &cmd.arg {
+                                w.line(&format!("self.mode = {}LexerMode::{};", name, m));
+                            }
+                        }
+                        "popMode" => {
+                            w.line(&format!(
+                                "self.mode = self.mode_stack.pop().unwrap_or({}LexerMode::{});",
+                                name, DEFAULT_MODE
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                if rule.is_skip() {
+                    w.line(&format!("{}LexStep::Skip", name));
+                } else {
+                    let kind = rule
+                        .commands
+                        .iter()
+                        .find(|c| c.name == "type")
+                        .and_then(|c| c.arg.as_deref())
+                        .unwrap_or(&rule.name);
+                    w.line("let text = self.input[sp..p].iter().collect::<String>();");
+                    w.line(&format!(
+                        "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc))",
+                        name, name, kind
+                    ));
+                }
+            }
+            DispatchCand::Lit(tok) => {
+                w.line("let text = self.input[sp..p].iter().collect::<String>();");
+                w.line(&format!(
+                    "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc))",
+                    name, name, tok
+                ));
+            }
+        }
+        w.dedent();
+        w.line("}");
+    }
+    w.line("_ => unreachable!(),");
     w.dedent();
     w.line("}");
-    w.blank();
-}
-
-fn mode_target(cmd: &LexerCommand) -> Option<String> {
-    match cmd.name.as_str() {
-        "pushMode" | "mode" => cmd.arg.clone(),
-        "popMode" => Some(DEFAULT_MODE.to_string()),
-        _ => None,
-    }
-}
-
-fn gen_lexer_match_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &ProcessedGrammar) {
-    let fn_name = format!("try_match_{}", snake_case(&rule.name));
-    w.line(&format!("fn {}(&mut self) -> Option<{}Token> {{", fn_name, name));
-    w.indent();
-
-    let is_skip = rule.is_skip();
-    let saved_pos_stmt = "let saved_pos = self.pos;\n        let saved_line = self.line;\n        let saved_col = self.col;";
-    w.line(saved_pos_stmt);
-    w.blank();
-
-    if rule.alternatives.len() == 1 && rule.alternatives[0].elements.len() == 1 {
-        match &rule.alternatives[0].elements[0].kind {
-            ElementKind::StringLiteral(lit) => {
-                let escaped = escape_string(lit);
-                w.line(&format!("let target = \"{}\";", escaped));
-                w.line("for (i, c) in target.chars().enumerate() {");
-                w.indent();
-                w.line("if self.peek_at(i) != Some(c) { return None; }");
-                w.dedent();
-                w.line("}");
-                w.line("for _ in target.chars() { self.advance(); }");
-                w.line(&format!("let text = self.input[saved_pos..self.pos].iter().collect::<String>();"));
-            }
-            ElementKind::CharSet(cs) => {
-                let class = cs.to_regex_class();
-                let predicate = charset_match_expr(cs);
-                w.line(&format!("// charset: {}", class));
-                w.line("let mut len = 0;");
-                w.line("while let Some(c) = self.peek_at(len) {");
-                w.indent();
-                w.line(&format!("if {} {{ len += 1; }} else {{ break; }}", predicate));
-                w.dedent();
-                w.line("}");
-                w.line("if len == 0 { return None; }");
-                w.line("for _ in 0..len { self.advance(); }");
-                w.line("let text = self.input[saved_pos..self.pos].iter().collect::<String>();");
-            }
-            ElementKind::OneOrMore(block) => {
-                gen_lexer_element_match(w, &block.alternatives[0].elements[0].kind);
-                w.line("let text = self.input[saved_pos..self.pos].iter().collect::<String>();");
-            }
-            _ => {
-                w.line("let mut len = 0;");
-                w.line("while self.pos + len < self.input.len() {");
-                w.indent();
-                w.line("len += 1;");
-                w.dedent();
-                w.line("}");
-                w.line("if len == 0 { return None; }");
-                w.line("for _ in 0..len { self.advance(); }");
-                w.line("let text = self.input[saved_pos..self.pos].iter().collect::<String>();");
-            }
-        }
-    } else {
-        w.line("let mut len = 0;");
-        w.line("while self.pos + len < self.input.len() {");
-        w.indent();
-        w.line("len += 1;");
-        w.dedent();
-        w.line("}");
-        w.line("if len == 0 { return None; }");
-        w.line("for _ in 0..len { self.advance(); }");
-        w.line("let text = self.input[saved_pos..self.pos].iter().collect::<String>();");
-    }
-
-    w.blank();
-    if is_skip {
-        w.line("None");
-    } else {
-        w.line(&format!("Some(self.make_token({}TokenKind::{}, text, saved_line, saved_col))", name, rule.name));
-    }
-
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
     w.dedent();
     w.line("}");
     w.blank();
@@ -348,28 +747,13 @@ fn charset_match_expr(cs: &crate::grammar::ast::CharSetDef) -> String {
     use crate::grammar::ast::CharRange;
     use std::fmt::Write as _;
 
-    fn escape_char(c: char) -> String {
-        match c {
-            '\\' => "'\\\\'".to_string(),
-            '\'' => "'\\''".to_string(),
-            '\n' => "'\\n'".to_string(),
-            '\r' => "'\\r'".to_string(),
-            '\t' => "'\\t'".to_string(),
-            '\0' => "'\\0'".to_string(),
-            // Other control chars: use \u{XX}
-            c if (c as u32) < 0x20 => format!("'\\u{{{:02X}}}'", c as u32),
-            c if (c as u32) > 0x7E => format!("'\\u{{{:X}}}'", c as u32),
-            c => format!("'{}'", c),
-        }
-    }
-
     let range_check = |r: &CharRange| -> String {
         // Same single-char range → match a single literal; this avoids
         // producing `('\a'..='\a').contains(&c)` for trivial ranges.
         if r.start == r.end {
-            format!("c == {}", escape_char(r.start))
+            format!("c == {}", rust_char_lit_char(r.start))
         } else {
-            format!("({}..={}).contains(&c)", escape_char(r.start), escape_char(r.end))
+            format!("({}..={}).contains(&c)", rust_char_lit_char(r.start), rust_char_lit_char(r.end))
         }
     };
 
@@ -393,59 +777,6 @@ fn charset_match_expr(cs: &crate::grammar::ast::CharSetDef) -> String {
     // above. (`_ = writeln!` pattern below avoids a redundant allocation.)
     let _ = write!(String::new(), "");
     buf
-}
-
-fn gen_lexer_element_match(w: &mut super::CodeWriter, kind: &ElementKind) {
-    match kind {
-        ElementKind::CharSet(cs) => {
-            let class = cs.to_regex_class();
-            let predicate = charset_match_expr(cs);
-            w.line(&format!("// match one or more of charset: {}", class));
-            w.line("let mut len = 0;");
-            w.line("while let Some(c) = self.peek_at(len) {");
-            w.indent();
-            w.line(&format!("if {} {{ len += 1; }} else {{ break; }}", predicate));
-            w.dedent();
-            w.line("}");
-            w.line("if len == 0 { self.pos = saved_pos; return None; }");
-            w.line("for _ in 0..len { self.advance(); }");
-        }
-        ElementKind::StringLiteral(lit) => {
-            let escaped = escape_string(lit);
-            w.line(&format!("let target = \"{}\";", escaped));
-            w.line("for (i, c) in target.chars().enumerate() {");
-            w.indent();
-            w.line("if self.peek_at(i) != Some(c) { self.pos = saved_pos; return None; }");
-            w.dedent();
-            w.line("}");
-            w.line("for _ in target.chars() { self.advance(); }");
-        }
-        _ => {}
-    }
-}
-
-fn gen_implicit_token_match_fn(w: &mut super::CodeWriter, name: &str, token_name: &str, lit: &str) {
-    let fn_name = format!("try_match_{}", snake_case(token_name));
-
-    let escaped = escape_string(lit);
-
-    w.line(&format!("fn {}(&mut self) -> Option<{}Token> {{", fn_name, name));
-    w.indent();
-    w.line("let saved_pos = self.pos;");
-    w.line("let saved_line = self.line;");
-    w.line("let saved_col = self.col;");
-    w.line(&format!("let target = \"{}\";", escaped));
-    w.line("for (i, c) in target.chars().enumerate() {");
-    w.indent();
-    w.line("if self.peek_at(i) != Some(c) { return None; }");
-    w.dedent();
-    w.line("}");
-    w.line("for _ in target.chars() { self.advance(); }");
-    w.line("let text = self.input[saved_pos..self.pos].iter().collect::<String>();");
-    w.line(&format!("Some(self.make_token({}TokenKind::{}, text, saved_line, saved_col))", name, token_name));
-    w.dedent();
-    w.line("}");
-    w.blank();
 }
 
 fn gen_cst_node(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
@@ -542,14 +873,32 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.line("}");
     w.blank();
 
+    // Collect every AltBlock reachable through quantifier/group elements in
+    // parser rules so each gets `__blk_<id>` matcher fns — the parser-side
+    // equivalent of the lexer's `match_blk_<id>` sets.
+    let mut pblocks: Vec<&AltBlock> = Vec::new();
+    for rule in &all_parser_rules {
+        for alt in &rule.alternatives {
+            collect_alt_blocks(&alt.elements, &mut pblocks);
+        }
+    }
+    let pblock_ids: std::collections::HashMap<usize, usize> = pblocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b as *const AltBlock as usize, i))
+        .collect();
+    let pblock_ids = &pblock_ids;
+
     for rule in &all_parser_rules {
         gen_first_predicate(w, name, rule, pg);
     }
     w.blank();
 
     for rule in &all_parser_rules {
-        gen_parser_rule_fn(w, name, rule, pg);
+        gen_parser_rule_fn(w, name, rule, pg, pblock_ids);
     }
+
+    gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
     w.dedent();
     w.line("}");
@@ -565,6 +914,14 @@ fn gen_first_predicate(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &
     w.indent();
     let empty = std::collections::HashSet::new();
     let first = pg.first_sets.get(&rule.name).unwrap_or(&empty);
+    // A nullable rule can start with any token via its epsilon path — the
+    // predicate must stay viable or backtracking trials would skip it.
+    if first.contains("__EPSILON__") {
+        w.line("true");
+        w.dedent();
+        w.line("}");
+        return;
+    }
     // "__*__" strings are FIRST-set sentinels for nullable prefixes and
     // lexer-only element kinds (e.g. "__EPSILON__", "__DOT__", "__NOT__"),
     // not real tokens — they must never appear as TokenKind patterns.
@@ -582,14 +939,135 @@ fn gen_first_predicate(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &
     w.line("}");
 }
 
-fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &ProcessedGrammar) {
+/// Emit `fn parse_{rule}_alt{j}` — a single-alternative attempt used by the
+/// backtracking dispatcher. Each attempt builds its own `children` vec so a
+/// failed attempt leaves no partial AST behind.
+fn gen_parse_alt_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    idx: usize,
+    alt: &Alternative,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    let fn_name = format!("parse_{}_alt{}", snake_case(&rule.name), idx);
+    w.line(&format!("fn {}(&mut self) -> Result<{}Node, {}ParseError> {{", fn_name, name, name));
+    w.indent();
+    w.line(&format!("let mut children: Vec<{}Node> = Vec::new();", name));
+    gen_parse_elements(w, name, &alt.elements, block_ids);
+    w.line(&format!("Ok({}Node::{} {{ children }})", name, rule.name));
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Viability guard for one alternative in trial mode: `Some(cond)` when the
+/// first element lets us cheaply reject the alternative (token kind check or
+/// an `is_*_first` predicate for rule refs with known FIRST sets), `None`
+/// when it must always be attempted.
+fn alt_viability(w_name: &str, alt: &Alternative, pg: &ProcessedGrammar) -> Option<String> {
+    let elem = alt.elements.first()?;
+    match &elem.kind {
+        ElementKind::TokenRef(tok) => Some(format!(
+            "self.current().kind == {}TokenKind::{}",
+            w_name,
+            eof_aware_token(tok, "Eof")
+        )),
+        ElementKind::StringLiteral(lit) => {
+            let tok_name = crate::analysis::first_follow::string_literal_to_token_name(lit);
+            Some(format!("self.current().kind == {}TokenKind::{}", w_name, tok_name))
+        }
+        ElementKind::RuleRef(r) => {
+            // Only gate on the FIRST-set predicate when the set exists —
+            // transformed (e.g. `*Suffix`) rules have none, and a missing
+            // set must mean "always viable", not "never".
+            if pg.first_sets.contains_key(r) {
+                Some(format!("self.is_{}_first()", snake_case(r)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Ordered-backtracking dispatcher for rules whose alternatives can't be
+/// decided by first token alone (shared first tokens or opaque starts).
+/// Alternatives are tried in declaration order — ANTLR's alternative-order
+/// semantics — each behind a save/restore of the token position. The error
+/// from the attempt that reached the furthest position is reported, which
+/// preserves deep syntax errors (e.g. `{"a":}` still reports the missing `}`).
+fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &ProcessedGrammar) {
+    let fn_name = format!("parse_{}", snake_case(&rule.name));
+    w.line(&format!("fn {}(&mut self) -> Result<{}Node, {}ParseError> {{", fn_name, name, name));
+    w.indent();
+    w.line("let saved = self.pos;");
+    w.line(&format!("let mut best_err: Option<{}ParseError> = None;", name));
+    w.line("let mut best_pos = 0usize;");
+    for (j, alt) in rule.alternatives.iter().enumerate() {
+        let attempt = format!("self.parse_{}_alt{}()", snake_case(&rule.name), j);
+        let trial = |w: &mut super::CodeWriter| {
+            w.line(&format!("match {} {{", attempt));
+            w.indent();
+            w.line("Ok(n) => return Ok(n),");
+            w.line("Err(e) => {");
+            w.indent();
+            w.line("if best_err.is_none() || self.pos > best_pos {");
+            w.indent();
+            w.line("best_pos = self.pos;");
+            w.line("best_err = Some(e);");
+            w.dedent();
+            w.line("}");
+            w.line("self.pos = saved;");
+            w.dedent();
+            w.line("}");
+            w.dedent();
+            w.line("}");
+        };
+        match alt_viability(name, alt, pg) {
+            Some(cond) => {
+                w.line(&format!("if {} {{", cond));
+                w.indent();
+                trial(w);
+                w.dedent();
+                w.line("}");
+            }
+            None => trial(w),
+        }
+    }
+    w.line(&format!("Err(best_err.unwrap_or_else(|| {{"));
+    w.indent();
+    w.line("let cur = self.current();");
+    w.line(&format!("{}ParseError::UnexpectedToken(cur.kind, cur.text.clone(), cur.line, cur.col)", name));
+    w.dedent();
+    w.line("}))");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+fn gen_parser_rule_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    pg: &ProcessedGrammar,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if rule.alternatives.len() > 1 && super::needs_alt_trials(rule) {
+        for (j, alt) in rule.alternatives.iter().enumerate() {
+            gen_parse_alt_fn(w, name, rule, j, alt, block_ids);
+        }
+        gen_parser_trial_fn(w, name, rule, pg);
+        return;
+    }
+
     let fn_name = format!("parse_{}", snake_case(&rule.name));
     w.line(&format!("fn {}(&mut self) -> Result<{}Node, {}ParseError> {{", fn_name, name, name));
     w.indent();
     w.line(&format!("let mut children: Vec<{}Node> = Vec::new();", name));
 
     if rule.alternatives.len() == 1 {
-        gen_parse_elements(w, name, &rule.alternatives[0].elements);
+        gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line(&format!("Ok({}Node::{} {{ children }})", name, rule.name));
     } else {
         w.line("match self.current().kind {");
@@ -629,7 +1107,7 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &
                 w.line(&format!("{} => {{", match_kind));
             }
             w.indent();
-            gen_parse_elements(w, name, &alt.elements);
+            gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line(&format!("return Ok({}Node::{} {{ children }});", name, rule.name));
             w.dedent();
             w.line("}");
@@ -655,7 +1133,12 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, _pg: &
     w.blank();
 }
 
-fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element]) {
+fn gen_parse_elements(
+    w: &mut super::CodeWriter,
+    name: &str,
+    elements: &[Element],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
     for elem in elements {
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
@@ -670,48 +1153,50 @@ fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element
                 w.line(&format!("children.push(self.parse_{}()?);", snake_case(r)));
             }
             ElementKind::Optional(block) => {
-                w.line("{");
-                w.indent();
-                w.line("let saved = self.pos;");
-                let mut matched = false;
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                    matched = true;
-                }
-                if !matched {
-                    w.line("// empty optional");
-                }
-                w.dedent();
-                w.line("}");
+                // `( ... )?` — the block matcher tries its alternatives in
+                // order and restores pos on failure; result is discarded.
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("self.__blk_{}(&mut children);", id));
             }
             ElementKind::ZeroOrMore(block) => {
+                let id = block_ids[&(block as *const AltBlock as usize)];
                 w.line("loop {");
                 w.indent();
-                w.line("let saved = self.pos;");
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.line("if self.pos == saved { break; }");
+                w.line("let s = self.pos;");
+                w.line(&format!("if !self.__blk_{}(&mut children) {{ break; }}", id));
+                w.line("if self.pos == s { break; }");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::OneOrMore(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("if !self.__blk_{}(&mut children) {{", id));
+                w.indent();
+                w.line("let cur = self.current();");
+                w.line(&format!("return Err({}ParseError::UnexpectedToken(cur.kind, cur.text.clone(), cur.line, cur.col));", name));
+                w.dedent();
+                w.line("}");
                 w.line("loop {");
                 w.indent();
-                w.line("let saved = self.pos;");
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.line("if self.pos == saved { break; }");
+                w.line("let s = self.pos;");
+                w.line(&format!("if !self.__blk_{}(&mut children) {{ break; }}", id));
+                w.line("if self.pos == s { break; }");
                 w.dedent();
                 w.line("}");
             }
             ElementKind::Group(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
+                if block.alternatives.len() == 1 {
+                    // Single-alternative group is just a sequence.
+                    gen_parse_elements(w, name, &block.alternatives[0].elements, block_ids);
+                } else {
+                    // `( a | b )` — a required choice between alternatives.
+                    let id = block_ids[&(block as *const AltBlock as usize)];
+                    w.line(&format!("if !self.__blk_{}(&mut children) {{", id));
+                    w.indent();
+                    w.line("let cur = self.current();");
+                    w.line(&format!("return Err({}ParseError::UnexpectedToken(cur.kind, cur.text.clone(), cur.line, cur.col));", name));
+                    w.dedent();
+                    w.line("}");
                 }
             }
             ElementKind::Dot => {
@@ -726,6 +1211,62 @@ fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element
             }
             ElementKind::Action(_) | ElementKind::Predicate(_) => {}
             ElementKind::Range(_, _) | ElementKind::CharSet(_) | ElementKind::Not(_) => {}
+        }
+    }
+}
+
+/// Emit `__blk_<id>` matcher fns for parser-side `( ... )` blocks. Each
+/// block gets a dispatcher `fn __blk_<id>(&mut self, children) -> bool`
+/// that tries its alternatives in declaration order — restoring `pos` and
+/// discarding the attempt's children on failure — plus one
+/// `__blk_<id>_alt<j>` fn per alternative that builds its own `children`
+/// vec (same shape as rule-level `parse_*_alt*` fns, so nested blocks work
+/// uniformly).
+fn gen_parser_block_fns(
+    w: &mut super::CodeWriter,
+    name: &str,
+    blocks: &[&AltBlock],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    w.blank();
+    // `blocks` is in pointer-collection order, which is exactly how
+    // `block_ids` assigned ids — so index == id.
+    for (id, block) in blocks.iter().enumerate() {
+        w.line(&format!("fn __blk_{}(&mut self, children: &mut Vec<{}Node>) -> bool {{", id, name));
+        w.indent();
+        w.line("let saved = self.pos;");
+        for (j, _) in block.alternatives.iter().enumerate() {
+            w.line(&format!("if let Ok(cs) = self.__blk_{}_alt{}() {{", id, j));
+            w.indent();
+            w.line("children.extend(cs);");
+            w.line("return true;");
+            w.dedent();
+            w.line("}");
+            w.line("self.pos = saved;");
+        }
+        if block.alternatives.is_empty() {
+            w.line("let _ = children;");
+        }
+        w.line("false");
+        w.dedent();
+        w.line("}");
+        w.blank();
+
+        for (j, alt) in block.alternatives.iter().enumerate() {
+            w.line(&format!(
+                "fn __blk_{}_alt{}(&mut self) -> Result<Vec<{}Node>, {}ParseError> {{",
+                id, j, name, name
+            ));
+            w.indent();
+            w.line(&format!("let mut children: Vec<{}Node> = Vec::new();", name));
+            gen_parse_elements(w, name, &alt.elements, block_ids);
+            w.line("Ok(children)");
+            w.dedent();
+            w.line("}");
+            w.blank();
         }
     }
 }

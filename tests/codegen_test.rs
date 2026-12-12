@@ -211,7 +211,9 @@ fn test_rust_codegen_emits_lexer_mode_enum() {
     assert!(content.contains("STRINGS"), "expected STRINGS variant");
     assert!(content.contains("mode: StringTestLexerMode"), "expected mode field on Lexer");
     assert!(content.contains("self.mode = StringTestLexerMode::STRINGS"), "expected mode switch on STR_START");
-    assert!(content.contains("self.mode = StringTestLexerMode::DEFAULT_MODE"), "expected mode switch on STR_END");
+    assert!(content.contains("self.mode_stack.push(self.mode)"), "expected pushMode stack push on STR_START");
+    assert!(content.contains("self.mode_stack.pop()"), "expected popMode stack pop on STR_END");
+    assert!(content.contains("StringTestLexerMode::DEFAULT_MODE"), "expected DEFAULT_MODE fallback on empty stack");
 }
 
 #[test]
@@ -233,6 +235,65 @@ fn test_other_targets_still_generate_with_modes() {
     for lang in ["go", "typescript", "python", "java", "c", "cpp", "treesitter"] {
         generate(grammar.clone(), lang, path).expect(&format!("{lang} failed with modes grammar"));
     }
+}
+
+// --- Lexer engine codegen (Rust target) ------------------------------------
+//
+// The Rust lexer is a real backtracking matcher: per-element sequence
+// functions, greedy quantified blocks with checkpoint backtracking,
+// longest-match dispatch across rules, implicit-literal candidates,
+// and LexStep Token/Skip/NoMatch results.
+
+#[test]
+fn test_rust_codegen_lexer_engine_structure() {
+    let source = r#"grammar Lex;
+start: STRING+;
+STRING: '"' (ESC | SAFE)* '"';
+fragment ESC: '\\' .;
+fragment SAFE: ~["\\\r\n];
+NUMBER: [0-9]+ ('.' [0-9]+)?;
+ID: [a-zA-Z_] [a-zA-Z0-9_]*;
+WS: [ \t\n]+ -> skip;
+"#;
+    let grammar = parse_grammar_source(source).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "rust", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.rs")).unwrap();
+
+    // Matcher fns: one dispatcher + per-alternative sequence fns.
+    assert!(content.contains("fn match_s_t_r_i_n_g("), "expected rule dispatcher");
+    assert!(content.contains("fn match_s_t_r_i_n_g_alt0("), "expected alt seq fn");
+    assert!(content.contains("fn match_blk_"), "expected block matchers for (ESC|SAFE)*");
+    // Fragment rules get matchers too (inlined via RuleRef).
+    assert!(content.contains("fn match_e_s_c("), "expected fragment matcher");
+    // Helpers.
+    assert!(content.contains("fn lit(&mut self, s: &str) -> bool"), "expected lit helper");
+    assert!(content.contains("fn class1(&mut self, f: impl Fn(char) -> bool) -> bool"), "expected class1 helper");
+    // Greedy quantifier with checkpoint backtracking.
+    assert!(content.contains("let mut cps: Vec<(usize, usize, usize)>"), "expected checkpoint vec");
+    // Longest-match dispatch returning LexStep.
+    assert!(content.contains("enum LexLexStep"), "expected LexStep enum");
+    assert!(content.contains("fn try_match_mode_default_mode(&mut self) -> LexLexStep"), "expected dispatch fn");
+    assert!(content.contains("best = Some((e, self.line, self.col,"), "expected longest-match tracking");
+    // Skip rules are dispatch candidates producing LexStep::Skip.
+    assert!(content.contains("LexLexStep::Skip"), "expected skip step");
+    // No unconditional whitespace skipping — skip rules do the work.
+    assert!(!content.contains("c.is_whitespace()"), "implicit whitespace skip must be gone");
+}
+
+#[test]
+fn test_rust_codegen_charset_space_is_member() {
+    // Regression: `[ \t]` must include the space — the old charset
+    // parser skipped leading whitespace and dropped it.
+    let source = "grammar Ws;\nstart: ID;\nID: [a-z]+;\nWS: [ \\t\\n]+ -> skip;\n";
+    let grammar = parse_grammar_source(source).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "rust", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("ws_parser.rs")).unwrap();
+    assert!(
+        content.contains("c == '\\u{20}'") || content.contains("c == ' '"),
+        "expected space char in WS charset predicate"
+    );
 }
 
 // --- Visitor / Listener tree-walker codegen (Rust target) -----------------
@@ -399,4 +460,84 @@ ID: ~[0-9]+; // same shape: a Not(ElementKind::CharSet(...)) — parser accepts 
                 }
             }
         });
+}
+
+/// Grammar exercising ordered-backtracking dispatch: `q` has alternatives
+/// sharing first token `'a'`, and `r` has a `( ... )` group block whose
+/// alternatives share `'y'`. Every imperative target must emit per-alt
+/// attempt fns plus a save/restore dispatcher, and `blk` matchers for the
+/// block elements.
+fn ambiguous_grammar() -> &'static str {
+    r#"grammar Amb;
+s: p r EOF;
+p: 'i' q;
+q: 'a' 'b' | 'a' 'c' 'd';
+r: 'x' ('y' 'z' | 'y' 'w') 'v';
+"#
+}
+
+fn generate_ambiguous(lang: &str) -> String {
+    let grammar = parse_grammar_source(ambiguous_grammar()).unwrap();
+    let processed = ProcessedGrammar::process(grammar).unwrap();
+    let generator = codegen::get_generator(lang).unwrap();
+    generator.generate(&processed)
+}
+
+#[test]
+fn test_trial_dispatch_rust() {
+    let src = generate_ambiguous("rust");
+    assert!(src.contains("fn parse_q_alt0"), "missing alt0 attempt fn");
+    assert!(src.contains("fn parse_q_alt1"), "missing alt1 attempt fn");
+    assert!(src.contains("fn parse_q("), "missing trial dispatcher");
+    assert!(src.contains("__blk_0"), "missing block matcher");
+    assert!(src.contains("__blk_0_alt0"), "missing block alt fn");
+}
+
+#[test]
+fn test_trial_dispatch_go() {
+    let src = generate_ambiguous("go");
+    assert!(src.contains("parseQAlt0"), "missing alt0 attempt fn");
+    assert!(src.contains("parseQAlt1"), "missing alt1 attempt fn");
+    assert!(src.contains("blk0"), "missing block matcher");
+}
+
+#[test]
+fn test_trial_dispatch_typescript() {
+    let src = generate_ambiguous("typescript");
+    assert!(src.contains("parseQAlt0"), "missing alt0 attempt fn");
+    assert!(src.contains("parseQAlt1"), "missing alt1 attempt fn");
+    assert!(src.contains("blk0"), "missing block matcher");
+}
+
+#[test]
+fn test_trial_dispatch_python() {
+    let src = generate_ambiguous("python");
+    assert!(src.contains("parse_q_alt0"), "missing alt0 attempt fn");
+    assert!(src.contains("parse_q_alt1"), "missing alt1 attempt fn");
+    assert!(src.contains("blk0"), "missing block matcher");
+}
+
+#[test]
+fn test_trial_dispatch_java() {
+    let src = generate_ambiguous("java");
+    assert!(src.contains("parseQAlt0"), "missing alt0 attempt fn");
+    assert!(src.contains("parseQAlt1"), "missing alt1 attempt fn");
+    assert!(src.contains("blk0"), "missing block matcher");
+}
+
+#[test]
+fn test_trial_dispatch_c() {
+    let src = generate_ambiguous("c");
+    assert!(src.contains("parse_q_alt0"), "missing alt0 attempt fn");
+    assert!(src.contains("parse_q_alt1"), "missing alt1 attempt fn");
+    assert!(src.contains("blk0"), "missing block matcher");
+    assert!(src.contains("p->failed"), "missing failed-flag mechanism");
+}
+
+#[test]
+fn test_trial_dispatch_cpp() {
+    let src = generate_ambiguous("cpp");
+    assert!(src.contains("parseQAlt0"), "missing alt0 attempt fn");
+    assert!(src.contains("parseQAlt1"), "missing alt1 attempt fn");
+    assert!(src.contains("blk0"), "missing block matcher");
 }

@@ -124,7 +124,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module layout and extension points.
 
 ```bash
 cargo build
-cargo test          # 203 tests
+cargo test          # 212 tests
 
 # The crate ships two binaries (`pargen`, `pargen-mcp`), so `cargo run` needs
 # an explicit `--bin pargen` unless a `default-run` is set in Cargo.toml.

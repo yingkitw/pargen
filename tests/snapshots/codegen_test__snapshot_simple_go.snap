@@ -8,7 +8,6 @@ package simple
 
 import (
 	"fmt"
-	"strings"
 )
 
 type SimpleTokenKind int
@@ -60,7 +59,7 @@ func (l *SimpleLexer) Tokenize() ([]SimpleToken, error) {
 			tokens = append(tokens, tok)
 			continue
 		}
-		if tok, ok := l.tryMatchWS(); ok {
+		if _, ok := l.tryMatchWS(); ok {
 			continue
 		}
 		if tok, ok := l.tryMatchHELLO(); ok {
@@ -90,6 +89,7 @@ func (l *SimpleLexer) tryMatchID() (SimpleToken, bool) {
 	savedPos := l.pos
 	savedLine := l.line
 	savedCol := l.col
+	_ = savedPos
 	start := l.pos
 	for l.pos < len(l.input) {
 		c := l.input[l.pos]
@@ -106,6 +106,7 @@ func (l *SimpleLexer) tryMatchWS() (SimpleToken, bool) {
 	savedPos := l.pos
 	savedLine := l.line
 	savedCol := l.col
+	_ = savedPos
 	start := l.pos
 	for l.pos < len(l.input) {
 		c := l.input[l.pos]

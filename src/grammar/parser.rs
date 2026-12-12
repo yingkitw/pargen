@@ -1042,17 +1042,12 @@ impl G4Parser {
         let mut properties = Vec::new();
         let mut negated = false;
 
-        // Leading whitespace and negation markers.
-        while i < n {
-            let c = chars[i];
-            if c.is_whitespace() {
-                i += 1;
-            } else if c == '~' || c == '^' {
-                negated = true;
-                i += 1;
-            } else {
-                break;
-            }
+        // A leading `~`/`^` negates the set. Whitespace is NOT skipped
+        // anywhere: a literal space inside `[...]` is a set member in
+        // ANTLR (`[ \t]` = space + tab).
+        if i < n && (chars[i] == '~' || chars[i] == '^') {
+            negated = true;
+            i += 1;
         }
 
         while i < n {

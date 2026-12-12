@@ -324,22 +324,71 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.dedent();
     w.blank();
 
+    // Collect every AltBlock reachable through quantifier/group elements in
+    // parser rules so each gets a `_blk<N>` matcher — the parser-side
+    // equivalent of alternative-set backtracking.
+    let mut pblocks: Vec<&AltBlock> = Vec::new();
     for rule in &all_parser_rules {
-        gen_parser_rule_fn(w, name, rule);
+        for alt in &rule.alternatives {
+            collect_alt_blocks(&alt.elements, &mut pblocks);
+        }
     }
+    let pblock_ids: std::collections::HashMap<usize, usize> = pblocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (*b as *const AltBlock as usize, i))
+        .collect();
+    let pblock_ids = &pblock_ids;
+
+    for rule in &all_parser_rules {
+        gen_parser_rule_fn(w, name, rule, pblock_ids);
+    }
+
+    gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
     w.dedent();
     w.blank();
 }
 
-fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+/// Collect every `AltBlock` reachable through quantifier/group elements.
+fn collect_alt_blocks<'a>(elements: &'a [Element], out: &mut Vec<&'a AltBlock>) {
+    for elem in elements {
+        match &elem.kind {
+            ElementKind::Optional(b)
+            | ElementKind::ZeroOrMore(b)
+            | ElementKind::OneOrMore(b)
+            | ElementKind::Group(b) => {
+                out.push(b);
+                for alt in &b.alternatives {
+                    collect_alt_blocks(&alt.elements, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn gen_parser_rule_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if rule.alternatives.len() > 1 && super::needs_alt_trials(rule) {
+        for (j, alt) in rule.alternatives.iter().enumerate() {
+            gen_parse_alt_fn(w, name, rule, j, alt, block_ids);
+        }
+        gen_parser_trial_fn(w, name, rule);
+        return;
+    }
+
     let fn_name = format!("_parse_{}", snake_case(&rule.name));
     w.line(&format!("def {}(self) -> {}Node:", fn_name, name));
     w.indent();
     w.line(&format!("node = {}Node(kind=\"{}\")", name, rule.name));
 
     if rule.alternatives.len() == 1 {
-        gen_parse_elements(w, name, &rule.alternatives[0].elements);
+        gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line("return node");
     } else {
         w.line("cur = self._current()");
@@ -362,7 +411,7 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
             };
             w.line(&condition);
             w.indent();
-            gen_parse_elements(w, name, &alt.elements);
+            gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line("return node");
             w.dedent();
         }
@@ -376,7 +425,148 @@ fn gen_parser_rule_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.blank();
 }
 
-fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element]) {
+/// Emit `_parse_<rule>_alt<j>` — a single-alternative attempt for the
+/// backtracking dispatcher. Each attempt builds its own node so a failed
+/// attempt leaves no partial AST behind.
+fn gen_parse_alt_fn(
+    w: &mut super::CodeWriter,
+    name: &str,
+    rule: &Rule,
+    idx: usize,
+    alt: &Alternative,
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    let fn_name = format!("_parse_{}_alt{}", snake_case(&rule.name), idx);
+    w.line(&format!("def {}(self) -> {}Node:", fn_name, name));
+    w.indent();
+    w.line(&format!("node = {}Node(kind=\"{}\")", name, rule.name));
+    gen_parse_elements(w, name, &alt.elements, block_ids);
+    w.line("return node");
+    w.dedent();
+    w.blank();
+}
+
+/// Viability guard for one alternative: `Some(cond)` when the first element
+/// lets us cheaply reject it (current token kind), `None` when it must
+/// always be attempted.
+fn alt_viability_py(name: &str, alt: &Alternative) -> Option<String> {
+    let elem = alt.elements.first()?;
+    match &elem.kind {
+        ElementKind::TokenRef(tok) => Some(format!(
+            "self._current().kind == {}TokenKind.{}",
+            name,
+            eof_aware_token(tok, "Eof")
+        )),
+        ElementKind::StringLiteral(lit) => {
+            let tok_name = string_literal_to_token_name(lit);
+            Some(format!("self._current().kind == {}TokenKind.{}", name, tok_name))
+        }
+        _ => None,
+    }
+}
+
+/// Ordered-backtracking dispatcher: alternatives are tried in declaration
+/// order, each behind a save/restore of `self.pos`. The error from the
+/// attempt that reached the furthest position is re-raised.
+fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+    let fn_name = format!("_parse_{}", snake_case(&rule.name));
+    w.line(&format!("def {}(self) -> {}Node:", fn_name, name));
+    w.indent();
+    w.line("saved = self.pos");
+    w.line("best_err = None");
+    w.line("best_pos = -1");
+    for (j, alt) in rule.alternatives.iter().enumerate() {
+        let attempt = format!("self._parse_{}_alt{}()", snake_case(&rule.name), j);
+        let emit_trial = |w: &mut super::CodeWriter| {
+            w.line("try:");
+            w.indent();
+            w.line(&format!("return {}", attempt));
+            w.dedent();
+            w.line("except ValueError as e:");
+            w.indent();
+            w.line("if self.pos > best_pos:");
+            w.indent();
+            w.line("best_pos = self.pos");
+            w.line("best_err = e");
+            w.dedent();
+            w.line("self.pos = saved");
+            w.dedent();
+        };
+        match alt_viability_py(name, alt) {
+            Some(cond) => {
+                w.line(&format!("if {}:", cond));
+                w.indent();
+                emit_trial(w);
+                w.dedent();
+            }
+            None => emit_trial(w),
+        }
+    }
+    w.line("if best_err is not None:");
+    w.indent();
+    w.line("raise best_err");
+    w.dedent();
+    w.line("cur = self._current()");
+    w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+    w.dedent();
+    w.blank();
+}
+
+/// Emit `_blk<N>` matchers for parser-side `( ... )` blocks: a dispatcher
+/// `def _blk<N>(self, node) -> bool` that tries alternatives in order
+/// (restoring pos on failure, splicing the winner's children into `node`),
+/// plus one `_blk<N>_alt<j>` fn per alternative returning a children list.
+fn gen_parser_block_fns(
+    w: &mut super::CodeWriter,
+    name: &str,
+    blocks: &[&AltBlock],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
+    if blocks.is_empty() {
+        return;
+    }
+    w.blank();
+    for (id, block) in blocks.iter().enumerate() {
+        w.line(&format!("def _blk{}(self, node: {}Node) -> bool:", id, name));
+        w.indent();
+        w.line("saved = self.pos");
+        for (j, _) in block.alternatives.iter().enumerate() {
+            w.line("try:");
+            w.indent();
+            w.line(&format!("cs = self._blk{}_alt{}()", id, j));
+            w.line("node.children.extend(cs)");
+            w.line("return True");
+            w.dedent();
+            w.line("except ValueError:");
+            w.indent();
+            w.line("self.pos = saved");
+            w.dedent();
+        }
+        if block.alternatives.is_empty() {
+            w.line("_ = node");
+        }
+        w.line("return False");
+        w.dedent();
+        w.blank();
+
+        for (j, alt) in block.alternatives.iter().enumerate() {
+            w.line(&format!("def _blk{}_alt{}(self) -> List[{}Node]:", id, j, name));
+            w.indent();
+            w.line(&format!("node = {}Node(kind=\"blk\")", name));
+            gen_parse_elements(w, name, &alt.elements, block_ids);
+            w.line("return node.children");
+            w.dedent();
+            w.blank();
+        }
+    }
+}
+
+fn gen_parse_elements(
+    w: &mut super::CodeWriter,
+    name: &str,
+    elements: &[Element],
+    block_ids: &std::collections::HashMap<usize, usize>,
+) {
     for elem in elements {
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
@@ -393,58 +583,42 @@ fn gen_parse_elements(w: &mut super::CodeWriter, name: &str, elements: &[Element
                 w.line(&format!("node.children.append(self._parse_{}())", snake_case(r)));
             }
             ElementKind::Optional(block) => {
-                w.line("saved = self.pos");
-                w.line("try:");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("except ValueError:");
-                w.indent();
-                w.line("self.pos = saved");
-                w.dedent();
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("self._blk{}(node)", id));
             }
             ElementKind::ZeroOrMore(block) => {
+                let id = block_ids[&(block as *const AltBlock as usize)];
                 w.line("while True:");
                 w.indent();
-                w.line("saved = self.pos");
-                w.line("try:");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("except ValueError:");
-                w.indent();
-                w.line("self.pos = saved");
-                w.line("break");
-                w.dedent();
+                w.line("s = self.pos");
+                w.line(&format!("if not self._blk{}(node): break", id));
+                w.line("if self.pos == s: break");
                 w.dedent();
             }
             ElementKind::OneOrMore(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
+                let id = block_ids[&(block as *const AltBlock as usize)];
+                w.line(&format!("if not self._blk{}(node):", id));
+                w.indent();
+                w.line("cur = self._current()");
+                w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+                w.dedent();
                 w.line("while True:");
                 w.indent();
-                w.line("saved = self.pos");
-                w.line("try:");
-                w.indent();
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
-                }
-                w.dedent();
-                w.line("except ValueError:");
-                w.indent();
-                w.line("self.pos = saved");
-                w.line("break");
-                w.dedent();
+                w.line("s = self.pos");
+                w.line(&format!("if not self._blk{}(node): break", id));
+                w.line("if self.pos == s: break");
                 w.dedent();
             }
             ElementKind::Group(block) => {
-                for alt in &block.alternatives {
-                    gen_parse_elements(w, name, &alt.elements);
+                if block.alternatives.len() == 1 {
+                    gen_parse_elements(w, name, &block.alternatives[0].elements, block_ids);
+                } else {
+                    let id = block_ids[&(block as *const AltBlock as usize)];
+                    w.line(&format!("if not self._blk{}(node):", id));
+                    w.indent();
+                    w.line("cur = self._current()");
+                    w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+                    w.dedent();
                 }
             }
             _ => {}

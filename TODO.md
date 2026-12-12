@@ -59,10 +59,12 @@ strip = true
 
 ## Low Priority / Future
 
-### [ ] 24. ANTLR compatibility Phase 2 — generated-lexer engine
-- `gen_lexer_match_fn` (all targets) only correctly handles single-element rules; sequences, multi-alternative rules, `Optional`/`ZeroOrMore` blocks, fragment `RuleRef`s, and `Not` elements fall through to a consume-all stub. Real grammars (JSON `STRING`, `NUMBER`, Java8/CSharp lexers) compile but tokenize wrong.
-- Needed: per-element matcher codegen with pos save/restore, fragment inlining, `~`/range/charset semantics, and ANTLR dispatch rules (longest match, then rule order). Modes/commands (`pushMode`, `type`, `channel`) need runtime support beyond Rust's current partial coverage.
-- Success criterion: generated Rust lexer for `json/JSON.g4` round-trips real JSON documents (strings with escapes, nested obj/array, numbers, literals, whitespace skip).
+### [x] 24. ANTLR compatibility Phase 2 — generated-lexer engine (Rust target)
+- **Done for Rust** (`src/codegen/rust.rs`): real backtracking lexer engine. Per-element sequence matchers (`match_<set>_alt<j>(idx)`), greedy quantified blocks with checkpoint backtracking (`cps` vec — lets `'"' (ESC|SAFE)* '"'` give the closing quote back), per-alternative-set longest-match dispatchers (`match_<set>`), fragment inlining via `RuleRef`, `~`/range/charset/`.`/literal element matching, implicit-literal candidates in default-mode dispatch, ANTLR longest-match + rule-order dispatch across all rules, real `-> skip`/`type(X)`/`mode(X)`/`pushMode`/`popMode` (with a mode stack), `LexStep::{Token,Skip,NoMatch}` results.
+- Also fixed: unconditional `is_whitespace` skip removed (skip rules do the work — grammars without one now correctly error); `tokens{}`/`channels{}` whitespace no longer eaten inside `[...]` (space is a set member — was dropping `[ \t]`'s space); implicit literal tokens are now actually dispatched (were dead code).
+- Verified end-to-end: JSON.g4 lexes real JSON docs perfectly (strings w/ escapes, numbers, literals, ws); Java8Lexer lexes real Java (keywords, comments skipped); modes grammar pushMode/popMode works; all 8 corpus grammars generate compiling Rust.
+- **Remaining**: the other 7 targets still emit the old single-element `try_match_*` + consume-all fallback. Port the engine per-target (item 28).
+- Tests: 2 new codegen tests (engine structure + charset-space regression); mode-enum test updated for real mode stack.
 
 ### [x] 25. ANTLR compatibility Phase 2 — `tokenVocab`/`import` merging
 - `Grammar.imports` now records `import X;` names; `resolve_grammar_deps(grammar, base_dir)` in `lib.rs` loads `<Name>.g4` deps recursively (cycle-safe), merges `tokenVocab` deps' token side only (lexer rules + `tokens {}`/`channels {}` specs) and `import` deps' full rule set, deduped by name with importer winning conflicts. Missing files are hard errors.
@@ -70,13 +72,21 @@ strip = true
 - Verified: `Java8Parser.g4`, `CPP14Parser.g4`, `Python3Parser.g4` (real grammars-v4 corpus) now generate Rust that compiles with 0 errors — previously missing all lexer token kinds. MCP tools take grammar text (no filesystem context) so dep resolution is CLI-only by design.
 - Tests: 3 new integration tests (tokenVocab merge, import merge + conflict, missing-dep error).
 
-### [ ] 26. ANTLR compatibility Phase 2 — parser dispatch parity
+### [x] 26. ANTLR compatibility Phase 2 — parser dispatch parity
 - Alternatives sharing a common first token (`'{' pair ... '}' | '{' '}'`) emit duplicate `case` labels (Go/Java/C/C++) or unreachable patterns (Rust). Needs prefix merging or bounded backtracking (save/restore `pos` around alternative attempts).
 - `RuleRef`-first alternatives: Rust emits `is_{rule}_first()` guards (added in item 23); Go/TS/Java/C/C++ still emit catch-all `default:` arms → multiple defaults (compile errors) or shadowed arms. Port the FIRST-set guard approach to remaining targets.
 - ANTLR longest-match/ALL(*) disambiguation and semantic predicate enforcement remain deferred (see brainstorming).
+- **Done**: ordered-backtracking dispatch on all 7 imperative targets (Tree-sitter's GLR `choice()` handles ambiguity natively). Shared `needs_alt_trials()`/`alt_first_token()` helpers in `codegen/mod.rs` decide when a rule needs trials; each target emits `parse<R>Alt<j>` attempt fns (own node → no partial AST) plus a dispatcher that tries alternatives in declaration order behind save/restore of the token cursor, reporting the error from the furthest-reaching attempt. Token/literal-first alternatives get cheap viability guards (`current().kind == ...`); `RuleRef`/block-first alternatives are always attempted (Rust additionally uses `is_{rule}_first` FIRST-set guards when the set exists).
+- **Block elements fixed everywhere** (were broken in ALL targets, not just dispatch): `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` previously captured `saved` but never restored on error, and concatenated *all* block alternatives sequentially instead of choosing one. Each target now emits `blk<N>`/`__blk_<id>` matchers — a dispatcher trying block alternatives in order with pos restore and children-splice, plus `blk<N>Alt<j>` fragment fns.
+- **C-specific**: no exceptions → `parser_expect` now sets `p->failed`/`err_line`/`err_col` and returns NULL instead of `exit(1)`; every fallible call site checks `p->failed` and unwinds. Error prints once at `_parser_parse` top level.
+- Pre-existing compile bugs fixed along the way (all targets now emit compilable code for the test corpus): Java lexer dispatch `if (tok)`→`!= null` + per-rule `csMatch` charset predicates; C++ `NULL` token → `NULLKw` enum variant (`cpp_token_ident`); C `lexer_advance` `{prefix}`/`'{'` typos, missing `match_*`/`parse_*`/`blk*` forward declarations, `char_in_range` ordering, undeclared `text` in fallback lexer paths, `%%c`→`%c` fprintf.
+- Verified: 212 tests; Rust JSON.g4 round-trips real JSON; Java8Parser (236 rules) generated Rust/C++/C all compile clean; functional parser tests pass for Rust/Go/TS/Python/Java/C++/C on common-first-token + block grammars.
 
 ### [ ] 27. ANTLR compatibility Phase 3 — API-compatible output
 - ANTLR generates `Lexer`/`Parser` base-class APIs with `getTokenStream`, visitor contexts, error listeners, etc. Decide which surface pargen targets: drop-in `.g4` → ANTLR-runtime-compatible code is likely out of scope; a documented "pargen runtime API" per language is the realistic goal.
+
+### [ ] 28. Port lexer engine to non-Rust targets
+- Item 24 implemented the backtracking lexer engine for Rust only. Go/TypeScript/Python/Java/C/C++/Tree-sitter still emit single-element `try_match_*` stubs with consume-all fallback and first-match (not longest-match) dispatch. Port `match_<set>`/`match_<set>_alt<j>` + checkpoint backtracking + LexStep dispatch per target, or extract a shared matcher-spec IR to avoid 7x duplication.
 
 ### [x] 11. MCP Server Integration
 - Added `rmcp` + `tokio` + `schemars` dependencies
@@ -208,8 +218,10 @@ strip = true
 - [x] 22. Dependency footprint: `tokio` narrowed from `"full"` to `["macros", "rt"]`, `pargen-mcp` on `current_thread` runtime. 103 → 95 unique normal deps; `pargen-mcp` release binary 1.83 → 1.73 MB (`pargen` unchanged — MCP code was already linker-stripped).
 - [x] 23. ANTLR4 `.g4` front-end compatibility (Phase 1): real grammars-v4 corpus parses with 0 errors (was 578); lexer/parser accept char ranges, set complement, `\p{...}`, options/channels/tokens blocks, lexer commands, reluctant suffixes; codegen fixes for implicit-token naming/literals, `EOF` refs, `is_*_first` predicates, Go switch arms, mode dedup. 200 tests.
 - [x] 25. `tokenVocab`/`import` dependency resolution: `Grammar.imports` field, `resolve_grammar_deps` (recursive, cycle-safe, importer-wins dedup), wired into `generate` + `check`; `tokens {}` specs reach token enums; FIRST-set sentinels filtered from `is_*_first`. Real parser grammars (Java8/CPP14/Python3) now emit compiling Rust. 203 tests.
+- [x] 24. Generated-lexer engine (Rust target): backtracking sequence matchers, checkpoint-quantifier backtracking, longest-match + rule-order dispatch, fragment inlining, `~`/range/charset/`.` elements, implicit-literal candidates, real skip/type/mode commands with mode stack. Verified: JSON.g4 + Java8Lexer tokenize real input correctly; all 8 corpus grammars compile. 205 tests.
+- [x] 26. Parser dispatch parity (all 7 imperative targets): `parse<R>Alt<j>` attempt fns + ordered-backtracking dispatcher with token-cursor save/restore and best-error reporting; `blk<N>` block matchers fix `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` alternative choice (was broken in every target); C uses `p->failed` flag instead of exceptions. Fixed latent compile bugs in Java/C/C++/C++ lexers+enum (`!= null`, `csMatch` preds, `NULLKw`, C forward decls + `char_in_range` ordering). Java8Parser compiles for Rust/C++/C; JSON.g4 parses real JSON. 212 tests.
 
-**Test Summary**: 203 tests passing
+**Test Summary**: 212 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
@@ -217,7 +229,7 @@ strip = true
 - 20 core error unit tests
 - 11 ast unit tests (predicate + channel detection + mode dedup coverage)
 - 41 integration tests (end-to-end CLI/MCP/public-API coverage + ANTLR4-compat grammar + dep resolution)
-- 29 codegen tests (structure assertions + 8 insta snapshots + mode codegen + visitor/listener + charset regression)
+- 31 codegen tests (structure assertions + 8 insta snapshots + mode codegen + visitor/listener + charset regression + lexer-engine structure)
 - 3 bench smoke tests
 
 ---

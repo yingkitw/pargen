@@ -10,7 +10,7 @@ public class SimpleParser {
     public enum SimpleTokenKind {
         ID,
         WS,
-        HELLO
+        HELLO,
         EOF
     }
 
@@ -52,11 +52,11 @@ public class SimpleParser {
                 char c = input.charAt(pos);
                 if (Character.isWhitespace(c)) { advance(); continue; }
                 SimpleToken iD = tryMatchID();
-                if (iD) {
+                if (iD != null) {
                     tokens.add(iD); continue;
                 }
                 SimpleToken hELLO = tryMatchHELLO();
-                if (hELLO) {
+                if (hELLO != null) {
                     tokens.add(hELLO); continue;
                 }
                 throw new RuntimeException(String.format("Unexpected character '%%c' at line %%d col %%d", c, line, col));
@@ -84,24 +84,28 @@ public class SimpleParser {
             int savedLine = line;
             int savedCol = col;
             int start = pos;
-            while (pos < input.length() && charInRange(input.charAt(pos))) { advance(); }
-            if (pos == start) { return null; }
+            while (pos < input.length() && csMatchID0(input.charAt(pos))) { advance(); }
+            if (pos == start) { pos = savedPos; return null; }
             String text = input.substring(start, pos);
 
             return new SimpleToken(SimpleTokenKind.ID, text, savedLine, savedCol);
         }
+
+        private boolean csMatchID0(char c) { return ('a' <= c && c <= 'z'); }
 
         private SimpleToken tryMatchWS() {
             int savedPos = pos;
             int savedLine = line;
             int savedCol = col;
             int start = pos;
-            while (pos < input.length() && charInRange(input.charAt(pos))) { advance(); }
-            if (pos == start) { return null; }
+            while (pos < input.length() && csMatchWS0(input.charAt(pos))) { advance(); }
+            if (pos == start) { pos = savedPos; return null; }
             String text = input.substring(start, pos);
 
             return null; // skip
         }
+
+        private boolean csMatchWS0(char c) { return c == ' ' || c == '\t' || c == '\n'; }
 
         private SimpleToken tryMatchHELLO() {
             int savedPos = pos;
