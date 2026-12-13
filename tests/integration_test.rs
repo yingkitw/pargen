@@ -908,3 +908,99 @@ HEX: '0'..'9' [a-zA-Z\u0041-\u005A]*;
         assert_eq!(strict, recovered, "{label}: strict/recover AST divergence");
     }
 }
+
+mod proptests {
+    use pargen::{parse_grammar_source, parse_grammar_source_detailed};
+    use proptest::prelude::*;
+
+    // The .g4 front-end must never panic on arbitrary input — strict or
+    // recover path. Token soup over the full lexer alphabet.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(256))]
+
+        #[test]
+        fn prop_frontend_never_panics(input in "[a-zA-Z0-9_;:|*+?(){}\\[\\]\\.\\->=,!@#$%^&~'\"/=<>\\s]*") {
+            let _ = parse_grammar_source(&input);
+            let _ = parse_grammar_source_detailed(&input);
+        }
+    }
+
+    // Generated grammars built from a pool of known-valid constructs:
+    // whenever the strict parser accepts, the recover parser must
+    // produce the identical AST with zero diagnostics.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn prop_generated_grammar_strict_recover_parity(
+            rule_count in 1usize..4,
+            alts_per_rule in prop::collection::vec(1usize..3, 4),
+            pick in prop::collection::vec(any::<u8>(), 16),
+        ) {
+            let grammar = synthesize(&rule_count, &alts_per_rule, &pick);
+            if let Ok(strict) = parse_grammar_source(&grammar) {
+                let (recovered, diags) = parse_grammar_source_detailed(&grammar);
+                prop_assert!(diags.is_empty(), "diags on accepted grammar: {:?}", grammar);
+                prop_assert_eq!(Some(&strict), recovered.as_ref(), "AST divergence on {:?}", grammar);
+            }
+        }
+    }
+
+    /// Random-but-valid-ish grammar synthesis. Rule bodies are drawn
+    /// from a fixed pool of constructs the front-end supports; some
+    /// combinations may still be invalid (that's fine — the property
+    /// only asserts agreement when strict accepts).
+    pub(crate) fn synthesize(rule_count: &usize, alts_per_rule: &[usize], pick: &[u8]) -> String {
+        const RULE_NAMES: [&str; 4] = ["expr", "term", "factor", "item"];
+        const EXPR_ALTS: [&str; 8] = [
+            "NUMBER",
+            "ID",
+            "'('",
+            "expr '+' term",
+            "term '*' factor",
+            "(NUMBER | ID)",
+            "(',' expr)*",
+            "expr ('+'|'-') term",
+        ];
+        const LEXER_RULES: &str = "ID: [a-zA-Z_][a-zA-Z0-9_]*;\nNUMBER: [0-9]+;\nWS: [ \\t\\r\\n]+ -> skip;\n";
+
+        let mut s = String::from("grammar SynthG;\n\n");
+        for i in 0..*rule_count {
+            let name = RULE_NAMES[i % RULE_NAMES.len()];
+            let n_alts = alts_per_rule.get(i).copied().unwrap_or(1);
+            s.push_str(&format!("{}: ", name));
+            for j in 0..n_alts {
+                if j > 0 {
+                    s.push_str(" | ");
+                }
+                let idx = pick.get(i * 4 + j).copied().unwrap_or(0) as usize;
+                s.push_str(EXPR_ALTS[idx % EXPR_ALTS.len()]);
+            }
+            s.push_str(";\n");
+        }
+        s.push('\n');
+        s.push_str(LEXER_RULES);
+        s
+    }
+}
+
+#[test]
+fn synthesized_grammars_mostly_parse() {
+    // Guards the parity proptest against vacuity: if the generator
+    // drifted toward always-invalid grammars, strict would never
+    // accept and the parity property would assert nothing.
+    use proptests::synthesize;
+    let mut accepted = 0;
+    let mut total = 0;
+    for seed in 0u32..200 {
+        let rule_count = 1 + (seed % 4) as usize;
+        let alts: Vec<usize> = (0..4).map(|i| 1 + ((seed >> (i + 1)) % 3) as usize).collect();
+        let pick: Vec<u8> = (0..16).map(|i| ((seed.wrapping_mul(31) >> i) & 0xff) as u8).collect();
+        let g = synthesize(&rule_count, &alts, &pick);
+        total += 1;
+        if parse_grammar_source(&g).is_ok() {
+            accepted += 1;
+        }
+    }
+    assert!(accepted * 2 > total, "only {accepted}/{total} synthesized grammars parsed");
+}
