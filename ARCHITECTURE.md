@@ -508,13 +508,14 @@ Tests are organized by scope:
 
 ## Benchmarks (`benches/`)
 
-`benches/parser_codegen.rs` is a single criterion bench target with four phases of the pipeline measured independently:
+`benches/parser_codegen.rs` is a single criterion bench target covering the dominant phases:
 
 | Target | Phase Measured |
 |---|---|
 | `parse_grammar_source_strict` | Lex + parse a small grammar with bail-on-first-error |
 | `parse_grammar_source_detailed` | Same input through the recovery / multi-error path |
-| `codegen_rust_full_pipeline` | Parse → analysis → Rust code generation in one shot |
+| `codegen_<lang>` × 8 | Parse → analysis → codegen per target (rust, go, typescript, python, java, c, cpp, treesitter) |
+| `codegen_all_8_targets` | Aggregate "generate --all" batch cost |
 | `parse_grammar_source_scaling_n64` | Synthetic grammar with 64 implicit tokens to probe scaling |
 
 Run with `cargo bench --bench parser_codegen`. The bench uses `criterion::black_box` to prevent the optimizer from shortcutting inputs/outputs, and `sample_size(50)` to keep CI-bound runs bounded when reducing warm-up time.
@@ -528,7 +529,7 @@ Full-run baseline (release profile, default warm-up/measurement, 50 samples, 202
 | full Rust pipeline | ~681 µs |
 | scaling N=64 | ~55.4 µs |
 
-Earlier quick-mode run (reduced warm-up, 2026-10-13) measured ~4–11 µs parse / ~260 µs codegen — treat the full-run numbers above as canonical. Codegen is ~30× slower than parsing — the dominant cost is `String` allocation per line via `CodeWriter`. Future work to widen this benchmark: add all 8 codegen targets, add a hand-written-parser comparison, add memory-footprint benches, and add a regression threshold so CI catches sub-1.5× slowdowns.
+Per-target codegen, quick-mode run (reduced warm-up, 2026-12-13, Apple Silicon — comparative only, not canonical): treesitter ~41 µs ≪ go ~133 µs ≈ cpp ~147 µs < rust ~195 µs < python ~190–335 µs < typescript ~292 µs < c ~319 µs < java ~362 µs; all 8 ≈ 1.39 ms. Codegen is ~30× slower than parsing — the dominant cost is `String` allocation per line via `CodeWriter`. Remaining benchmark work: hand-written-parser / `pest`/`lalrpop` reference comparisons, memory-footprint benches, and a CI regression threshold for sub-1.5× slowdowns.
 
 ---
 
@@ -542,7 +543,7 @@ Earlier quick-mode run (reduced warm-up, 2026-10-13) measured ~4–11 µs parse 
 | `serde` + `serde_json` | AST serialization / diagnostics |
 | `tracing` + `tracing-subscriber` | Structured logging |
 | `insta` (dev) | Snapshot testing (ready for codegen snapshots) |
-| `criterion` (dev) | Benchmark harness. Wired via `benches/parser_codegen.rs` (4 targets). Smoke-tested via `tests/bench_smoke.rs` integration tests. Run with `cargo bench --bench parser_codegen`. Baseline (release, full criterion run 2026-11-01): strict parse ~23 µs, recovery parse ~20 µs, full codegen pipeline ~681 µs, scaling N=64 ~55 µs. |
+| `criterion` (dev) | Benchmark harness. Wired via `benches/parser_codegen.rs` (12 targets: parse strict/recovery, codegen ×8 targets + all-targets aggregate, scaling probe). Smoke-tested via `tests/bench_smoke.rs` integration tests. Run with `cargo bench --bench parser_codegen`. Baseline (release, full criterion run 2026-11-01): strict parse ~23 µs, recovery parse ~20 µs, full codegen pipeline ~681 µs, scaling N=64 ~55 µs. |
 | `tempfile` (dev) | Integration test output directories |
 | `proptest` (dev) | Property-based lexer robustness tests |
 | `rmcp` + `tokio` + `schemars` | MCP server (`pargen-mcp` binary). `tokio` is pinned to `["macros", "rt"]` — `rmcp` supplies `sync`/`time`/`io-util`/`io-std`; `pargen-mcp` runs `current_thread`. ~95 unique normal deps total; release binaries 1,594,272 B (`pargen`) / 1,727,120 B (`pargen-mcp`). |

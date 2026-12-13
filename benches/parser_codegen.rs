@@ -1,11 +1,10 @@
 //! Criterion benchmarks for the pargen pipeline.
 //!
-//! Four benches cover the dominant phases users hit:
+//! Benches cover the dominant phases users hit:
 //!   1. Strict parse of a small grammar (calculator).
 //!   2. Recovery parse of the same grammar (multi-error path).
-//!   3. Full codegen pipeline (parse → analyze → generate) for one
-//!      target language, with output discarded — measures the
-//!      generator, not the file system.
+//!   3. Full codegen pipeline (parse → analyze → generate) for each of
+//!      the 8 targets, plus an aggregate "generate --all" bench.
 //!   4. Scalability probe: synthesize a larger grammar with N
 //!      implicit-token rules and parse it.
 //!
@@ -55,27 +54,51 @@ fn bench_parse_recovery(c: &mut Criterion) {
     });
 }
 
-/// Full pipeline: strict parse → analysis → codegen into Rust. Output
-/// is written to a `tempfile::TempDir` because the codegen API requires
-/// a path; we drop the dir at the end of each iteration so benchmarks
-/// don't accumulate state on disk.
-fn bench_codegen_rust(c: &mut Criterion) {
+/// Full pipeline: strict parse → analysis → codegen for one target.
+/// `generate()` returns the emitted source as a `String` — no files are
+/// written, so the benchmark measures pure generator work.
+macro_rules! codegen_bench {
+    ($name:ident, $lang:literal) => {
+        fn $name(c: &mut Criterion) {
+            let source = CALCULATOR_SOURCE;
+            c.bench_function(concat!("codegen_", $lang), |b| {
+                b.iter(|| {
+                    // Re-parse every iteration to keep the pipeline shape
+                    // identical to a real user invocation.
+                    let grammar = parse_grammar_source(source).expect("parse");
+                    let processed = ProcessedGrammar::process(grammar).expect("analyze");
+                    let generator =
+                        pargen::codegen::get_generator($lang).expect("generator");
+                    black_box(generator.generate(&processed).len());
+                });
+            });
+        }
+    };
+}
+
+codegen_bench!(bench_codegen_rust, "rust");
+codegen_bench!(bench_codegen_go, "go");
+codegen_bench!(bench_codegen_typescript, "typescript");
+codegen_bench!(bench_codegen_python, "python");
+codegen_bench!(bench_codegen_java, "java");
+codegen_bench!(bench_codegen_c, "c");
+codegen_bench!(bench_codegen_cpp, "cpp");
+codegen_bench!(bench_codegen_treesitter, "treesitter");
+
+/// Aggregate: all 8 targets in one iteration — the "generate --all"
+/// batch-mode cost.
+fn bench_codegen_all_targets(c: &mut Criterion) {
     let source = CALCULATOR_SOURCE;
-    c.bench_function("codegen_rust_full_pipeline", |b| {
+    c.bench_function("codegen_all_8_targets", |b| {
         b.iter(|| {
-            // Re-parse every iteration to keep the pipeline shape
-            // identical to a real user invocation. (Codegen itself
-            // takes a `Grammar`, so re-parsing measures the same
-            // volume of work the user would do.)
             let grammar = parse_grammar_source(source).expect("parse");
             let processed = ProcessedGrammar::process(grammar).expect("analyze");
-            let dir = tempfile::tempdir().expect("tempdir");
-            let path = dir.path().to_str().expect("path");
-            let generator = pargen::codegen::get_generator("rust").expect("generator");
-            let code = generator.generate(&processed);
-            black_box(code.len());
-            // dir dropped here — file cleaned up by TempDir.
-            let _ = path; // suppress unused-warning while keeping the path semantics
+            let mut total = 0usize;
+            for lang in pargen::codegen::SUPPORTED_LANGUAGES {
+                let generator = pargen::codegen::get_generator(lang).expect("generator");
+                total += generator.generate(&processed).len();
+            }
+            black_box(total);
         });
     });
 }
@@ -113,6 +136,14 @@ criterion_group!(
         bench_parse_strict,
         bench_parse_recovery,
         bench_codegen_rust,
+        bench_codegen_go,
+        bench_codegen_typescript,
+        bench_codegen_python,
+        bench_codegen_java,
+        bench_codegen_c,
+        bench_codegen_cpp,
+        bench_codegen_treesitter,
+        bench_codegen_all_targets,
         bench_scaling_grammar_parse,
 );
 
