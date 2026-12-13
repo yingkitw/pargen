@@ -308,10 +308,19 @@ private match_i_d_alt0(idx: number): boolean {
   export class SimpleParser {
     private tokens: SimpleToken[];
     private pos: number;
+    private depth: number;
+    private depthLimit: number;
 
     constructor(tokens: SimpleToken[]) {
       this.tokens = tokens;
       this.pos = 0;
+      this.depth = 0;
+      this.depthLimit = 512;
+    }
+
+    /** Cap rule-nesting depth; deeply nested input throws instead of overflowing the stack. */
+    setDepthLimit(limit: number): void {
+      this.depthLimit = limit;
     }
 
     parse(): SimpleNode {
@@ -338,11 +347,24 @@ private match_i_d_alt0(idx: number): boolean {
       return tok;
     }
 
-    private parseStart(): SimpleNode {
+    private parseStartInner(): SimpleNode {
       const node = createSimpleNode("start");
       node.children.push(createTokenNode(this.expect(SimpleTokenKind.HELLO).text, SimpleTokenKind.HELLO));
       node.children.push(createTokenNode(this.expect(SimpleTokenKind.ID).text, SimpleTokenKind.ID));
       return node;
+    }
+
+    private parseStart(): SimpleNode {
+      this.depth++;
+      if (this.depth > this.depthLimit) {
+        this.depth--;
+        throw new Error(`Maximum parse depth ${this.depthLimit} exceeded`);
+      }
+      try {
+        return this.parseStartInner();
+      } finally {
+        this.depth--;
+      }
     }
 
   }

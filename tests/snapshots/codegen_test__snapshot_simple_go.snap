@@ -375,10 +375,17 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 		type SimpleParser struct {
 			tokens []SimpleToken
 			pos    int
+			depth  int
+			depthLimit int
 		}
 
 		func NewSimpleParser(tokens []SimpleToken) *SimpleParser {
-			return &SimpleParser{tokens: tokens, pos: 0}
+			return &SimpleParser{tokens: tokens, pos: 0, depthLimit: 512}
+		}
+
+		// SetDepthLimit caps rule-nesting depth; deeply nested input returns an error instead of overflowing the stack.
+		func (p *SimpleParser) SetDepthLimit(limit int) {
+			p.depthLimit = limit
 		}
 
 		func (p *SimpleParser) Parse() (*SimpleNode, error) {
@@ -407,11 +414,18 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 			return SimpleToken{}, fmt.Errorf("unexpected token %v ('%s') at line %d col %d", cur.Kind, cur.Text, cur.Line, cur.Col)
 		}
 
-		func (p *SimpleParser) parseStart() (*SimpleNode, error) {
+		func (p *SimpleParser) parseStartInner() (*SimpleNode, error) {
 			node := NewSimpleNode("start")
 			if tok, err := p.expect(TokenHELLO); err != nil { return nil, err } else { node.AddChild(NewTokenNode(tok)) }
 			if tok, err := p.expect(TokenID); err != nil { return nil, err } else { node.AddChild(NewTokenNode(tok)) }
 			return node, nil
+		}
+
+		func (p *SimpleParser) parseStart() (*SimpleNode, error) {
+			p.depth++
+			if p.depth > p.depthLimit { p.depth--; return nil, fmt.Errorf("maximum parse depth %d exceeded", p.depthLimit) }
+			defer func() { p.depth-- }()
+			return p.parseStartInner()
 		}
 
 		// ParseSimple lexes and parses input in one call.

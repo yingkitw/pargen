@@ -7,6 +7,8 @@ use crate::codegen::{
 use crate::codegen::needs_alt_trials;
 use crate::grammar::ast::*;
 
+const DEFAULT_MAX_DEPTH: usize = 512;
+
 pub struct GoGenerator;
 
 impl CodeGenerator for GoGenerator {
@@ -810,13 +812,23 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.indent();
     w.line(&format!("tokens []{}Token", name));
     w.line("pos    int");
+    w.line("depth  int");
+    w.line("depthLimit int");
     w.dedent();
     w.line("}");
     w.blank();
 
     w.line(&format!("func New{}Parser(tokens []{}Token) *{}Parser {{", name, name, name));
     w.indent();
-    w.line(&format!("return &{}Parser{{tokens: tokens, pos: 0}}", name));
+    w.line(&format!("return &{}Parser{{tokens: tokens, pos: 0, depthLimit: {}}}", name, DEFAULT_MAX_DEPTH));
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    w.line("// SetDepthLimit caps rule-nesting depth; deeply nested input returns an error instead of overflowing the stack.");
+    w.line(&format!("func (p *{}Parser) SetDepthLimit(limit int) {{", name));
+    w.indent();
+    w.line("p.depthLimit = limit");
     w.dedent();
     w.line("}");
     w.blank();
@@ -891,6 +903,21 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     }
 
     gen_parser_block_fns(w, name, &pblocks, pblock_ids);
+
+    // Depth-checked wrappers: every rule invocation funnels through
+    // `parse<R>` so nesting depth is counted once per rule call.
+    for rule in &all_parser_rules {
+        let pascal = pascal_case(&rule.name);
+        w.line(&format!("func (p *{}Parser) parse{}() (*{}Node, error) {{", name, pascal, name));
+        w.indent();
+        w.line("p.depth++");
+        w.line("if p.depth > p.depthLimit { p.depth--; return nil, fmt.Errorf(\"maximum parse depth %d exceeded\", p.depthLimit) }");
+        w.line("defer func() { p.depth-- }()");
+        w.line(&format!("return p.parse{}Inner()", pascal));
+        w.dedent();
+        w.line("}");
+        w.blank();
+    }
 }
 
 fn gen_parser_rule_fn(
@@ -907,7 +934,7 @@ fn gen_parser_rule_fn(
         return;
     }
 
-    let fn_name = format!("parse{}", pascal_case(&rule.name));
+    let fn_name = format!("parse{}Inner", pascal_case(&rule.name));
     w.line(&format!("func (p *{}Parser) {}() (*{}Node, error) {{", name, fn_name, name));
     w.indent();
     w.line(&format!("node := New{}Node(\"{}\")", name, rule.name));
@@ -1005,7 +1032,7 @@ fn alt_viability_go(name: &str, alt: &Alternative) -> Option<String> {
 /// order, each behind a save/restore of `p.pos`. The error from the attempt
 /// that reached the furthest position is reported.
 fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
-    let fn_name = format!("parse{}", pascal_case(&rule.name));
+    let fn_name = format!("parse{}Inner", pascal_case(&rule.name));
     w.line(&format!("func (p *{}Parser) {}() (*{}Node, error) {{", name, fn_name, name));
     w.indent();
     w.line("saved := p.pos");

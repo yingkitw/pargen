@@ -70,6 +70,73 @@ fn generate_rust_writes_parser_file() {
 }
 
 #[test]
+fn generate_comma_list_and_all() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    // Comma-separated subset.
+    let out_dir = dir.path().join("subset");
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-l",
+            "rust,go,treesitter",
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    for f in ["calc_parser.rs", "calc_parser.go", "calc_parser.js"] {
+        assert!(out_dir.join(f).exists(), "missing {}", f);
+    }
+    assert!(!out_dir.join("calc_parser.py").exists());
+
+    // `all` emits every supported target.
+    let all_dir = dir.path().join("all");
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-l",
+            "all",
+            "-o",
+            all_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    let count = std::fs::read_dir(&all_dir).unwrap().count();
+    assert_eq!(count, pargen::codegen::SUPPORTED_LANGUAGES.len());
+}
+
+#[test]
+fn generate_list_with_bad_lang_fails_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+    let out_dir = dir.path().join("out");
+
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-l",
+            "rust,boguslang",
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    // Validation happens before generation — nothing should be written.
+    assert!(!out_dir.join("calc_parser.rs").exists());
+}
+
+#[test]
 fn generate_unsupported_language_fails() {
     let dir = tempfile::tempdir().unwrap();
     let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
@@ -219,13 +286,42 @@ fn parse_rejects_unknown_format_before_rustc() {
             "-i",
             "1+2",
             "--format",
-            "json",
+            "yaml",
         ])
         .output()
         .unwrap();
 
     assert!(!out.status.success());
     assert!(combined(&out).contains("unsupported format"));
+}
+
+#[test]
+fn parse_format_json_emits_cst_json() {
+    if !rustc_available() {
+        eprintln!("skipping: rustc not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1+2*3",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    // Must be a single JSON object naming the start rule.
+    assert!(stdout.contains("\"rule\":\"start\""), "stdout: {}", stdout);
+    assert!(stdout.contains("\"token\":\"NUMBER\""), "stdout: {}", stdout);
 }
 
 #[test]

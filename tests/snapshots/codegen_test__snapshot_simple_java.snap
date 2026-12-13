@@ -312,10 +312,17 @@ public class SimpleParser {
 
     private final List<SimpleToken> tokens;
     private int pos;
+    private int depth;
+    private int depthLimit = 512;
 
     public SimpleParser(List<SimpleToken> tokens) {
         this.tokens = tokens;
         this.pos = 0;
+    }
+
+    /** Cap rule-nesting depth; deeply nested input throws instead of overflowing the stack. */
+    public void setDepthLimit(int limit) {
+        this.depthLimit = limit;
     }
 
     public SimpleNode parse() {
@@ -345,11 +352,24 @@ public class SimpleParser {
         throw new RuntimeException(String.format("Unexpected token %%s ('%%s') at %%d:%%d", cur.kind, cur.text, cur.line, cur.col));
     }
 
-    private SimpleNode parseStart() {
+    private SimpleNode parseStartInner() {
         SimpleNode node = new SimpleNode("start");
         { SimpleToken t = expect(SimpleTokenKind.HELLO); SimpleNode n = new SimpleNode("Token"); n.text = t.text; n.tokenKind = t.kind; node.addChild(n); }
         { SimpleToken t = expect(SimpleTokenKind.ID); SimpleNode n = new SimpleNode("Token"); n.text = t.text; n.tokenKind = t.kind; node.addChild(n); }
         return node;
+    }
+
+    private SimpleNode parseStart() {
+        depth++;
+        if (depth > depthLimit) {
+            depth--;
+            throw new RuntimeException("Maximum parse depth " + depthLimit + " exceeded");
+        }
+        try {
+            return parseStartInner();
+        } finally {
+            depth--;
+        }
     }
 
 

@@ -6,6 +6,8 @@ use crate::codegen::{
 };
 use crate::grammar::ast::*;
 
+const DEFAULT_MAX_DEPTH: usize = 512;
+
 pub struct CGenerator;
 
 impl CodeGenerator for CGenerator {
@@ -117,12 +119,15 @@ fn gen_parser_decl(w: &mut super::CodeWriter, name: &str) {
     w.line("int failed;");
     w.line("int err_line;");
     w.line("int err_col;");
+    w.line("int depth;");
+    w.line("int depth_limit;");
     w.dedent();
     w.line(&format!("}} {}Parser;", name));
     w.blank();
 
     w.line(&format!("{}Parser {}_parser_new({}Token* tokens, int count);", name, snake_case(name), name));
     w.line(&format!("{}Node* {}_parser_parse({}Parser* parser);", name, snake_case(name), name));
+    w.line(&format!("void {}_parser_set_depth_limit({}Parser* parser, int limit);", snake_case(name), name));
     w.line(&format!("{}Node* {}_node_new(const char* kind);", name, snake_case(name)));
     w.line(&format!("void {}_node_add_child({}Node* parent, {}Node* child);", snake_case(name), name, name));
     w.line(&format!("void {}_node_free({}Node* node);", snake_case(name), name));
@@ -837,8 +842,15 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
 
     w.line(&format!("{}Parser {}_parser_new({}Token* tokens, int count) {{", name, prefix, name));
     w.indent();
-    w.line(&format!("{}Parser parser = {{tokens, count, 0, 0, 0, 0}};", name));
+    w.line(&format!("{}Parser parser = {{tokens, count, 0, 0, 0, 0, 0, {}}};", name, DEFAULT_MAX_DEPTH));
     w.line("return parser;");
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    w.line(&format!("void {}_parser_set_depth_limit({}Parser* parser, int limit) {{", prefix, name));
+    w.indent();
+    w.line("parser->depth_limit = limit;");
     w.dedent();
     w.line("}");
     w.blank();
@@ -881,6 +893,10 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     for rule in &all_parser_rules {
         w.line(&format!(
             "static {}Node* parse_{}({}Parser* p);",
+            name, snake_case(&rule.name), name
+        ));
+        w.line(&format!(
+            "static {}Node* parse_{}__inner({}Parser* p);",
             name, snake_case(&rule.name), name
         ));
     }
@@ -931,6 +947,31 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     }
 
     gen_parser_block_fns(w, name, &pblocks, pblock_ids);
+
+    // Depth-checked wrappers: every rule invocation funnels through
+    // `parse_<r>` so nesting depth is counted once per rule call.
+    for rule in &all_parser_rules {
+        let snake = snake_case(&rule.name);
+        w.line(&format!("static {}Node* parse_{}({}Parser* p) {{", name, snake, name));
+        w.indent();
+        w.line("p->depth++;");
+        w.line("if (p->depth > p->depth_limit) {");
+        w.indent();
+        w.line("p->depth--;");
+        w.line("p->failed = 1;");
+        w.line(&format!("{}Token* cur = parser_current(p);", name));
+        w.line("p->err_line = cur->line;");
+        w.line("p->err_col = cur->col;");
+        w.line("return NULL;");
+        w.dedent();
+        w.line("}");
+        w.line(&format!("{}Node* result = parse_{}__inner(p);", name, snake));
+        w.line("p->depth--;");
+        w.line("return result;");
+        w.dedent();
+        w.line("}");
+        w.blank();
+    }
 
     w.line(&format!("void {}_node_free({}Node* node) {{", prefix, name));
     w.indent();
@@ -986,7 +1027,7 @@ fn gen_parser_rule_fn(
         return;
     }
 
-    let fn_name = format!("parse_{}", snake_case(&rule.name));
+    let fn_name = format!("parse_{}__inner", snake_case(&rule.name));
     w.line(&format!("static {}Node* {}({}Parser* p) {{", name, fn_name, name));
     w.indent();
     w.line(&format!("{}Node* node = {}_node_new(\"{}\");", name, snake_case(name), rule.name));
@@ -1080,7 +1121,7 @@ fn alt_viability_c(name: &str, alt: &Alternative) -> Option<String> {
 /// The error position from the attempt that reached the furthest position
 /// is reported.
 fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
-    let fn_name = format!("parse_{}", snake_case(&rule.name));
+    let fn_name = format!("parse_{}__inner", snake_case(&rule.name));
     w.line(&format!("static {}Node* {}({}Parser* p) {{", name, fn_name, name));
     w.indent();
     w.line("int saved = p->pos;");

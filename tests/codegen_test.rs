@@ -30,6 +30,24 @@ fn test_rust_codegen_contains_structures() {
     assert!(content.contains("pub enum SimpleParseError"));
 }
 
+/// Generated Rust parsers cap rule-nesting depth so deeply nested input
+/// fails with `ParseError::DepthLimit` instead of overflowing the stack.
+#[test]
+fn test_rust_codegen_emits_depth_guard() {
+    let grammar = parse_grammar_source(simple_grammar()).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "rust", temp_dir.path().to_str().unwrap()).unwrap();
+
+    let content = std::fs::read_to_string(temp_dir.path().join("simple_parser.rs")).unwrap();
+    assert!(content.contains("depth_limit: usize"));
+    assert!(content.contains("DEFAULT_MAX_DEPTH"));
+    assert!(content.contains("set_depth_limit"));
+    assert!(content.contains("DepthLimit"));
+    // Every rule fn is wrapped: `parse_<r>` guards, `parse_<r>__inner` works.
+    assert!(content.contains("fn parse_start__inner"));
+    assert!(content.contains("self.parse_start__inner()"));
+}
+
 #[test]
 fn test_go_codegen_contains_structures() {
     let grammar = parse_grammar_source(simple_grammar()).unwrap();

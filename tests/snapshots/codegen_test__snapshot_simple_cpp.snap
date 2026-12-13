@@ -313,9 +313,15 @@ class SimpleLexer {
                 return parser.parse();
             }
 
+            /// Cap rule-nesting depth; deeply nested input throws instead of overflowing the stack.
+            void set_depth_limit(size_t limit) { depth_limit_ = limit; }
+
+
         private:
             std::vector<SimpleToken> tokens_;
             size_t pos_;
+            size_t depth_ = 0;
+            size_t depth_limit_ = 512;
 
             const SimpleToken& current() const {
                 return pos_ < tokens_.size() ? tokens_[pos_] : tokens_.back();
@@ -332,13 +338,29 @@ class SimpleLexer {
                 throw std::runtime_error("Unexpected token at line " + std::to_string(cur.line));
             }
 
-            std::shared_ptr<SimpleNode> parseStart() {
+            std::shared_ptr<SimpleNode> parseStartInner() {
                 auto node = std::make_shared<SimpleNode>("start");
                 { auto& t = expect(SimpleTokenKind::HELLO);
                   auto tn = std::make_shared<SimpleNode>("Token"); tn->text = t.text; node->add_child(tn); }
                 { auto& t = expect(SimpleTokenKind::ID);
                   auto tn = std::make_shared<SimpleNode>("Token"); tn->text = t.text; node->add_child(tn); }
                 return node;
+            }
+
+            std::shared_ptr<SimpleNode> parseStart() {
+                depth_++;
+                if (depth_ > depth_limit_) {
+                    depth_--;
+                    throw std::runtime_error("Maximum parse depth " + std::to_string(depth_limit_) + " exceeded");
+                }
+                try {
+                    auto result = parseStartInner();
+                    depth_--;
+                    return result;
+                } catch (...) {
+                    depth_--;
+                    throw;
+                }
             }
 
         };

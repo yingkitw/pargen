@@ -6,6 +6,8 @@ use crate::codegen::{
 };
 use crate::grammar::ast::*;
 
+const DEFAULT_MAX_DEPTH: usize = 512;
+
 pub struct CppGenerator;
 
 impl CodeGenerator for CppGenerator {
@@ -633,6 +635,11 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.line("return parser.parse();");
     w.dedent();
     w.line("}");
+    w.blank();
+
+    w.line("/// Cap rule-nesting depth; deeply nested input throws instead of overflowing the stack.");
+    w.line("void set_depth_limit(size_t limit) { depth_limit_ = limit; }");
+    w.blank();
     w.dedent();
     w.blank();
 
@@ -640,6 +647,8 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.indent();
     w.line(&format!("std::vector<{}Token> tokens_;", name));
     w.line("size_t pos_;");
+    w.line("size_t depth_ = 0;");
+    w.line(&format!("size_t depth_limit_ = {};", DEFAULT_MAX_DEPTH));
     w.blank();
 
     w.line(&format!("const {}Token& current() const {{", name));
@@ -688,6 +697,36 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
 
     gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
+    // Depth-checked wrappers: every rule invocation funnels through
+    // `parse<R>` so nesting depth is counted once per rule call.
+    for rule in &all_parser_rules {
+        let pascal = pascal_case(&rule.name);
+        w.line(&format!("std::shared_ptr<{}Node> parse{}() {{", name, pascal));
+        w.indent();
+        w.line("depth_++;");
+        w.line("if (depth_ > depth_limit_) {");
+        w.indent();
+        w.line("depth_--;");
+        w.line("throw std::runtime_error(\"Maximum parse depth \" + std::to_string(depth_limit_) + \" exceeded\");");
+        w.dedent();
+        w.line("}");
+        w.line("try {");
+        w.indent();
+        w.line(&format!("auto result = parse{}Inner();", pascal));
+        w.line("depth_--;");
+        w.line("return result;");
+        w.dedent();
+        w.line("} catch (...) {");
+        w.indent();
+        w.line("depth_--;");
+        w.line("throw;");
+        w.dedent();
+        w.line("}");
+        w.dedent();
+        w.line("}");
+        w.blank();
+    }
+
     w.dedent();
     w.line("};");
     w.blank();
@@ -707,7 +746,7 @@ fn gen_parser_rule_fn(
         return;
     }
 
-    let method = format!("parse{}", pascal_case(&rule.name));
+    let method = format!("parse{}Inner", pascal_case(&rule.name));
     w.line(&format!("std::shared_ptr<{}Node> {}() {{", name, method));
     w.indent();
     w.line(&format!("auto node = std::make_shared<{}Node>(\"{}\");", name, rule.name));
@@ -795,7 +834,7 @@ fn alt_viability_cpp(name: &str, alt: &Alternative) -> Option<String> {
 /// order, each behind a save/restore of `pos_`. The error from the attempt
 /// that reached the furthest position is rethrown.
 fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
-    let method = format!("parse{}", pascal_case(&rule.name));
+    let method = format!("parse{}Inner", pascal_case(&rule.name));
     w.line(&format!("std::shared_ptr<{}Node> {}() {{", name, method));
     w.indent();
     w.line("size_t saved = pos_;");

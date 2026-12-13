@@ -6,6 +6,8 @@ use crate::codegen::{
 };
 use crate::grammar::ast::*;
 
+const DEFAULT_MAX_DEPTH: usize = 512;
+
 pub struct TypeScriptGenerator;
 
 impl CodeGenerator for TypeScriptGenerator {
@@ -695,12 +697,24 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.indent();
     w.line(&format!("private tokens: {}Token[];", name));
     w.line("private pos: number;");
+    w.line("private depth: number;");
+    w.line("private depthLimit: number;");
     w.blank();
 
     w.line(&format!("constructor(tokens: {}Token[]) {{", name));
     w.indent();
     w.line("this.tokens = tokens;");
     w.line("this.pos = 0;");
+    w.line("this.depth = 0;");
+    w.line(&format!("this.depthLimit = {};", DEFAULT_MAX_DEPTH));
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    w.line("/** Cap rule-nesting depth; deeply nested input throws instead of overflowing the stack. */");
+    w.line("setDepthLimit(limit: number): void {");
+    w.indent();
+    w.line("this.depthLimit = limit;");
     w.dedent();
     w.line("}");
     w.blank();
@@ -774,6 +788,33 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
 
     gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
+    // Depth-checked wrappers: every rule invocation funnels through
+    // `parse<R>` so nesting depth is counted once per rule call.
+    for rule in &all_parser_rules {
+        let pascal = pascal_case(&rule.name);
+        w.line(&format!("private parse{}(): {}Node {{", pascal, name));
+        w.indent();
+        w.line("this.depth++;");
+        w.line("if (this.depth > this.depthLimit) {");
+        w.indent();
+        w.line("this.depth--;");
+        w.line("throw new Error(`Maximum parse depth ${this.depthLimit} exceeded`);");
+        w.dedent();
+        w.line("}");
+        w.line("try {");
+        w.indent();
+        w.line(&format!("return this.parse{}Inner();", pascal));
+        w.dedent();
+        w.line("} finally {");
+        w.indent();
+        w.line("this.depth--;");
+        w.dedent();
+        w.line("}");
+        w.dedent();
+        w.line("}");
+        w.blank();
+    }
+
     w.dedent();
     w.line("}");
     w.blank();
@@ -806,7 +847,7 @@ fn gen_parser_rule_fn(
         return;
     }
 
-    let fn_name = format!("parse{}", pascal_case(&rule.name));
+    let fn_name = format!("parse{}Inner", pascal_case(&rule.name));
     w.line(&format!("private {}(): {}Node {{", fn_name, name));
     w.indent();
     w.line(&format!("const node = create{}Node(\"{}\");", name, rule.name));
@@ -899,7 +940,7 @@ fn alt_viability_ts(name: &str, alt: &Alternative) -> Option<String> {
 /// order, each behind a save/restore of `this.pos`. The error from the
 /// attempt that reached the furthest position is rethrown.
 fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
-    let fn_name = format!("parse{}", pascal_case(&rule.name));
+    let fn_name = format!("parse{}Inner", pascal_case(&rule.name));
     w.line(&format!("private {}(): {}Node {{", fn_name, name));
     w.indent();
     w.line("const saved = this.pos;");

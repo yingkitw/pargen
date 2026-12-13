@@ -121,9 +121,9 @@ cargo install --path .      # from a checkout
 ## CLI Reference
 
 ```bash
-pargen generate -g grammar.g4 -l <lang> -o output/ [--lib dir]...   # lang: rust, go, typescript, python, java, c, cpp, treesitter
+pargen generate -g grammar.g4 -l <lang> -o output/ [--lib dir]...   # lang: rust, go, typescript, python, java, c, cpp, treesitter — or comma list / `all`
 pargen check -g grammar.g4 [--lib dir]...                          # validate without generating
-pargen parse -g grammar.g4 -f input.txt [--lib dir]...             # parse text (--format tree|tokens; needs rustc)
+pargen parse -g grammar.g4 -f input.txt [--lib dir]...             # parse text (--format tree|tokens|json; needs rustc)
 pargen init -n MyGrammar -o ./myproject             # scaffold a new grammar
 pargen-mcp                                          # MCP server (stdio) for AI assistants
 ```

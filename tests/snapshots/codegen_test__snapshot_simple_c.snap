@@ -55,10 +55,13 @@ typedef struct {
     int failed;
     int err_line;
     int err_col;
+    int depth;
+    int depth_limit;
 } SimpleParser;
 
 SimpleParser simple_parser_new(SimpleToken* tokens, int count);
 SimpleNode* simple_parser_parse(SimpleParser* parser);
+void simple_parser_set_depth_limit(SimpleParser* parser, int limit);
 SimpleNode* simple_node_new(const char* kind);
 void simple_node_add_child(SimpleNode* parent, SimpleNode* child);
 void simple_node_free(SimpleNode* node);
@@ -369,8 +372,12 @@ void simple_node_add_child(SimpleNode* parent, SimpleNode* child) {
 }
 
 SimpleParser simple_parser_new(SimpleToken* tokens, int count) {
-    SimpleParser parser = {tokens, count, 0, 0, 0, 0};
+    SimpleParser parser = {tokens, count, 0, 0, 0, 0, 0, 512};
     return parser;
+}
+
+void simple_parser_set_depth_limit(SimpleParser* parser, int limit) {
+    parser->depth_limit = limit;
 }
 
 static SimpleToken* parser_current(SimpleParser* p) {
@@ -394,6 +401,7 @@ static SimpleToken* parser_expect(SimpleParser* p, SimpleTokenKind kind) {
 }
 
 static SimpleNode* parse_start(SimpleParser* p);
+static SimpleNode* parse_start__inner(SimpleParser* p);
 
 SimpleNode* simple_parser_parse(SimpleParser* parser) {
     SimpleNode* result = parse_start(parser);
@@ -403,7 +411,7 @@ SimpleNode* simple_parser_parse(SimpleParser* parser) {
     return result;
 }
 
-static SimpleNode* parse_start(SimpleParser* p) {
+static SimpleNode* parse_start__inner(SimpleParser* p) {
     SimpleNode* node = simple_node_new("start");
     { SimpleToken* t = parser_expect(p, Simple_Token_HELLO);
     if (p->failed) { 
@@ -414,6 +422,21 @@ static SimpleNode* parse_start(SimpleParser* p) {
     simple_node_free(node); return NULL; }
       SimpleNode* tn = simple_node_new("Token"); tn->text = strdup(t->text); simple_node_add_child(node, tn); }
     return node;
+}
+
+static SimpleNode* parse_start(SimpleParser* p) {
+    p->depth++;
+    if (p->depth > p->depth_limit) {
+        p->depth--;
+        p->failed = 1;
+        SimpleToken* cur = parser_current(p);
+        p->err_line = cur->line;
+        p->err_col = cur->col;
+        return NULL;
+    }
+    SimpleNode* result = parse_start__inner(p);
+    p->depth--;
+    return result;
 }
 
 void simple_node_free(SimpleNode* node) {

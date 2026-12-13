@@ -156,7 +156,10 @@ TS, `parse_{snake}` in Python, `parseInput` in Java/C++,
 runs both stages. Rust's `ParseError` has a `LexError(XLexError)`
 variant so lexer failures propagate through the same `Result`; C's
 `parse_input` frees the token array after parsing (nodes strdup
-token text).
+token text). The Rust target additionally emits
+`<Name>Node::to_json()` — a zero-dependency CST serializer
+(`{"rule":..,"children":[..]}` / `{"token":..,"text":..}`) used by
+`pargen parse --format json` and available to library users. Generated Rust parsers also carry a recursion guard: `depth`/`depth_limit` fields, `DEFAULT_MAX_DEPTH = 512`, `set_depth_limit()`, and a `parse_<r>` wrapper around each `parse_<r>__inner` returning `ParseError::DepthLimit` — deep input errors instead of overflowing the stack. All 7 imperative targets emit the same guard (default 512, configurable setter); tree-sitter needs none (GLR).
 
 ### Generated Parser Runtime (all imperative targets)
 
@@ -490,15 +493,15 @@ Tests are organized by scope:
 | `src/core/error.rs` (`#[cfg(test)]`) | 20 | Display, IO conversion, serde round-trip, clone/equality, ErrorBag + Diagnostic builders |
 | `src/grammar/ast.rs` (`#[cfg(test)]`) | 17 | Semantic-predicate detection, lexer-channel detection, mode dedup, serde shapes |
 | `tests/integration_test.rs` | 46 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar, `import`/`tokenVocab` dep resolution |
-| `tests/codegen_test.rs` | 38 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests, lexer-engine structure tests, trial-dispatch/block-matcher tests per target |
+| `tests/codegen_test.rs` | 46 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests, lexer-engine structure tests, trial-dispatch/block-matcher tests per target |
 | `tests/bench_smoke.rs` | 3 | Smoke-tests the public API the criterion benches depend on (`parse_grammar_source`, `parse_grammar_source_detailed`, `ProcessedGrammar::process`, `codegen::get_generator`). Ensures a regression in those APIs surfaces in `cargo test`, not only `cargo bench`. |
 | `tests/compile_check.rs` | 1 | Generates a feature-rich grammar (charsets, fragments, escapes, skip, modes, implicit literals, blocks, trial dispatch) in all 8 targets and compile-checks each with the real toolchain (`rustc`, `go build`, `tsc --strict`, `py_compile`, `javac`, `gcc`, `g++`, `node --check`); skips silently when a toolchain is absent |
 | `tests/docs_sync.rs` | 1 | Asserts every `SUPPORTED_LANGUAGES` entry and its file extension is documented in SPEC.md's target table |
 | `tests/functional_check.rs` | 6 | Compiles AND runs a generated parser per imperative target (Go `go build`+run, TS `tsc`+`node`, Python `py_compile`-style driver, Java `javac`+`java`, C `gcc`+run, C++ `g++`+run); asserts valid input parses (`PARSE_OK`) and invalid input is rejected (`PARSE_ERR`). Rust covered by `test_parse_cli_end_to_end`. Skips per missing toolchain |
 | `tests/mcp_test.rs` | 11 | Calls each MCP tool method directly (no transport) and asserts on the JSON payloads; verifies `list_target_languages` matches `SUPPORTED_LANGUAGES`. Regression-guards the `Parameters<()>` → null inputSchema panic that crashed `pargen-mcp` on startup |
-| `tests/cli_test.rs` | 12 | End-to-end `pargen` binary tests via `CARGO_BIN_EXE_pargen`: `generate`/`init`/`check`/`parse` happy paths and error paths (bad lang, broken grammar, mutually exclusive `-i`/`-f`, missing input, unknown format, PATH-less rustc lookup). `parse` compile paths gated on rustc |
+| `tests/cli_test.rs` | 15 | End-to-end `pargen` binary tests via `CARGO_BIN_EXE_pargen`: `generate`/`init`/`check`/`parse` happy paths and error paths (bad lang, broken grammar, mutually exclusive `-i`/`-f`, missing input, unknown format, PATH-less rustc lookup). `parse` compile paths gated on rustc |
 
-**284 tests total**, all run with `cargo test`.
+**288 tests total**, all run with `cargo test`.
 
 ---
 

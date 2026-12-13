@@ -20,7 +20,7 @@ enum Commands {
         #[arg(short, long, help = "Path to the .g4 grammar file")]
         grammar: PathBuf,
 
-        #[arg(short, long, help = "Target language")]
+        #[arg(short, long, help = "Target language(s): comma-separated list or 'all' (rust, go, typescript, python, java, c, cpp, treesitter)")]
         lang: String,
 
         #[arg(short, long, help = "Output directory", default_value = ".")]
@@ -46,7 +46,7 @@ enum Commands {
         #[arg(short, long, help = "Read input from this file instead of --input")]
         file: Option<PathBuf>,
 
-        #[arg(long, help = "Output format (tree, tokens)", default_value = "tree")]
+        #[arg(long, help = "Output format (tree, tokens, json)", default_value = "tree")]
         format: String,
 
         #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
@@ -84,9 +84,13 @@ fn run(cli: Cli) -> Result<ExitCode> {
             libs,
         } => {
             let (grammar_ast, had_errors) = load_grammar(&grammar, &libs)?;
-            let output_str = output.to_string_lossy().to_string();
-            pargen::generate(grammar_ast, &lang, &output_str)?;
-            info!("Generated {} parser in {}", lang, output_str);
+            let langs = resolve_langs(&lang)?;
+            let processed = pargen::ProcessedGrammar::process(grammar_ast)?;
+            let output_path = output.as_path();
+            for l in &langs {
+                pargen::codegen::generate_output(&processed, l, output_path)?;
+            }
+            info!("Generated {} parser(s) ({}) in {}", langs.len(), langs.join(", "), output.display());
             Ok(exit_code_for(had_errors))
         }
         Commands::Init { name, output } => {
@@ -164,6 +168,31 @@ start: EOF;
     }
 }
 
+/// Expand the `-l/--lang` spec: comma-separated names, or `all` for every
+/// supported target. Unknown names fail fast with the supported list.
+fn resolve_langs(spec: &str) -> Result<Vec<String>> {
+    let mut langs: Vec<String> = Vec::new();
+    for part in spec.split(',') {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if p == "all" {
+            langs.extend(pargen::codegen::SUPPORTED_LANGUAGES.iter().map(|s| s.to_string()));
+        } else {
+            // Validate now so a typo fails before any file is written.
+            pargen::codegen::get_generator(p)?;
+            langs.push(p.to_string());
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    langs.retain(|l| seen.insert(l.clone()));
+    if langs.is_empty() {
+        anyhow::bail!("no target languages specified (use a name, a comma list, or 'all')");
+    }
+    Ok(langs)
+}
+
 /// Read a `.g4` file, recover from diagnostics, and resolve `import` /
 /// `tokenVocab` dependencies relative to the grammar's directory.
 /// Returns the grammar plus whether any error-severity diagnostics were
@@ -196,8 +225,8 @@ fn run_parse(
     format: &str,
     libs: &[PathBuf],
 ) -> Result<ExitCode> {
-    if !matches!(format, "tree" | "tokens") {
-        anyhow::bail!("unsupported format '{format}' (expected: tree, tokens)");
+    if !matches!(format, "tree" | "tokens" | "json") {
+        anyhow::bail!("unsupported format '{format}' (expected: tree, tokens, json)");
     }
     let (grammar_ast, _) = load_grammar(grammar, libs)?;
 
@@ -237,6 +266,18 @@ fn main() {{
 "#,
             module = module,
             Name = grammar_ast.name,
+        ),
+        "json" => format!(
+            r#"mod {module};
+fn main() {{
+    let input = std::env::args().nth(1).expect("usage: <input>");
+    match {module}::parse_input(&input) {{
+        Ok(tree) => println!("{{}}", tree.to_json()),
+        Err(e) => {{ eprintln!("parse error: {{}}", e); std::process::exit(1); }}
+    }}
+}}
+"#,
+            module = module,
         ),
         _ => format!(
             r#"mod {module};

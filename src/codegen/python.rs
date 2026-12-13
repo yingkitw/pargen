@@ -6,6 +6,8 @@ use crate::codegen::{
 };
 use crate::grammar::ast::*;
 
+const DEFAULT_MAX_DEPTH: usize = 512;
+
 pub struct PythonGenerator;
 
 impl CodeGenerator for PythonGenerator {
@@ -667,6 +669,14 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.indent();
     w.line("self.tokens = tokens");
     w.line("self.pos = 0");
+    w.line("self.depth = 0");
+    w.line(&format!("self.depth_limit = {}", DEFAULT_MAX_DEPTH));
+    w.dedent();
+    w.blank();
+
+    w.line("def set_depth_limit(self, limit: int) -> None:");
+    w.indent();
+    w.line("self.depth_limit = limit");
     w.dedent();
     w.blank();
 
@@ -676,6 +686,9 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
         pg.grammar.parser_rules().into_iter().filter(|r| !pg.transformed_rules.iter().any(|tr| tr.name == r.name))
     ).collect();
     if let Some(first) = all_parser_rules.first() {
+        w.line("import sys");
+        w.line("need = self.depth_limit * 4 + 100");
+        w.line("if sys.getrecursionlimit() < need: sys.setrecursionlimit(need)");
         w.line(&format!("return self._parse_{}()", snake_case(&first.name)));
     } else {
         w.line("raise ValueError('No parser rules defined')");
@@ -733,6 +746,30 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
 
     gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
+    // Depth-checked wrappers: every rule invocation funnels through
+    // `_parse_<r>` so nesting depth is counted once per rule call.
+    for rule in &all_parser_rules {
+        let snake = snake_case(&rule.name);
+        w.line(&format!("def _parse_{}(self) -> {}Node:", snake, name));
+        w.indent();
+        w.line("self.depth += 1");
+        w.line("if self.depth > self.depth_limit:");
+        w.indent();
+        w.line("self.depth -= 1");
+        w.line("raise ValueError(f'Maximum parse depth {self.depth_limit} exceeded')");
+        w.dedent();
+        w.line("try:");
+        w.indent();
+        w.line(&format!("return self._parse_{}_inner()", snake));
+        w.dedent();
+        w.line("finally:");
+        w.indent();
+        w.line("self.depth -= 1");
+        w.dedent();
+        w.dedent();
+        w.blank();
+    }
+
     w.dedent();
     w.blank();
 }
@@ -751,7 +788,7 @@ fn gen_parser_rule_fn(
         return;
     }
 
-    let fn_name = format!("_parse_{}", snake_case(&rule.name));
+    let fn_name = format!("_parse_{}_inner", snake_case(&rule.name));
     w.line(&format!("def {}(self) -> {}Node:", fn_name, name));
     w.indent();
     w.line(&format!("node = {}Node(kind=\"{}\")", name, rule.name));
@@ -838,7 +875,7 @@ fn alt_viability_py(name: &str, alt: &Alternative) -> Option<String> {
 /// order, each behind a save/restore of `self.pos`. The error from the
 /// attempt that reached the furthest position is re-raised.
 fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
-    let fn_name = format!("_parse_{}", snake_case(&rule.name));
+    let fn_name = format!("_parse_{}_inner", snake_case(&rule.name));
     w.line(&format!("def {}(self) -> {}Node:", fn_name, name));
     w.indent();
     w.line("saved = self.pos");

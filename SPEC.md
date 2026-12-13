@@ -72,7 +72,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 ## Quality Bar
 
-- All changes must pass `cargo test` (currently 284 tests).
+- All changes must pass `cargo test` (currently 288 tests).
 - New codegen targets require integration tests in `tests/`.
 - New lexer/parser behavior requires unit tests alongside the component.
 - Public API changes must be reflected in `README.md` and `ARCHITECTURE.md`.
@@ -84,10 +84,10 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 | Command | Description |
 |---------|-------------|
-| `generate -g <file> -l <lang> -o <dir> [--lib <dir>]...` | Parse grammar and emit target-language parser |
+| `generate -g <file> -l <lang> -o <dir> [--lib <dir>]...` | Parse grammar and emit target-language parser; `<lang>` is a name, comma-separated list, or `all` |
 | `check -g <file> [--lib <dir>]...` | Validate grammar and report rule counts |
 | `init -n <name> -o <dir>` | Scaffold a minimal `.g4` file |
-| `parse -g <file> (-i <text> \| -f <file>) [--format tree\|tokens] [--lib <dir>]...` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, and run it on the input (requires `rustc` on PATH) |
+| `parse -g <file> (-i <text> \| -f <file>) [--format tree\|tokens\|json] [--lib <dir>]...` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, and run it on the input (requires `rustc` on PATH) |
 
 ## MCP Tools (`pargen-mcp`)
 

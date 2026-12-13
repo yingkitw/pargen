@@ -28,6 +28,7 @@ impl CodeGenerator for RustGenerator {
         gen_token_struct(&mut w, name);
         gen_lexer(&mut w, name, pg, &modes);
         gen_cst_node(&mut w, name, pg);
+        gen_node_to_json(&mut w, name, pg);
         gen_parser(&mut w, name, pg);
         gen_visitor(&mut w, name, pg);
         gen_listener(&mut w, name, pg);
@@ -770,11 +771,94 @@ fn gen_cst_node(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.blank();
 }
 
+/// Emit `impl <Name>Node { pub fn to_json(&self) -> String }` plus a
+/// private JSON string escaper. Rule nodes serialize as
+/// `{"rule":"<name>","children":[...]}`; tokens as
+/// `{"token":"<KIND>","text":"..."}` (kind via `Debug`).
+fn gen_node_to_json(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
+    w.line(&format!("impl {}Node {{", name));
+    w.indent();
+    w.line("pub fn to_json(&self) -> String {");
+    w.indent();
+    w.line("match self {");
+    w.indent();
+
+    let emit_rule_arm = |w: &mut super::CodeWriter, rule_name: &str| {
+        w.line(&format!("{}Node::{} {{ children }} => {{", name, rule_name));
+        w.indent();
+        w.line(&format!("let mut s = String::from(\"{{\\\"rule\\\":\\\"{}\\\",\\\"children\\\":[\");", rule_name));
+        w.line("for (i, c) in children.iter().enumerate() {");
+        w.indent();
+        w.line("if i > 0 { s.push(','); }");
+        w.line("s.push_str(&c.to_json());");
+        w.dedent();
+        w.line("}");
+        w.line("s.push_str(\"]}\");");
+        w.line("s");
+        w.dedent();
+        w.line("}");
+    };
+
+    for rule in &pg.transformed_rules {
+        emit_rule_arm(w, &rule.name);
+    }
+    for rule in pg.grammar.parser_rules() {
+        if !pg.transformed_rules.iter().any(|r| r.name == rule.name) {
+            emit_rule_arm(w, &rule.name);
+        }
+    }
+
+    w.line(&format!("{}Node::Token {{ kind, text }} => {{", name));
+    w.indent();
+    w.line(&format!(
+        "format!(\"{{{{\\\"token\\\":\\\"{{:?}}\\\",\\\"text\\\":{{}}}}}}\", kind, {}_json_escape(text))",
+        name.to_lowercase()
+    ));
+    w.dedent();
+    w.line("}");
+
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    // Private JSON string escaper (quotes, backslash, control chars).
+    w.line(&format!("fn {}_json_escape(s: &str) -> String {{", name.to_lowercase()));
+    w.indent();
+    w.line("let mut out = String::with_capacity(s.len() + 2);");
+    w.line("out.push('\"');");
+    w.line("for c in s.chars() {");
+    w.indent();
+    w.line("match c {");
+    w.indent();
+    w.line("'\"' => out.push_str(\"\\\\\\\"\"),");
+    w.line("'\\\\' => out.push_str(\"\\\\\\\\\"),");
+    w.line("'\\n' => out.push_str(\"\\\\n\"),");
+    w.line("'\\r' => out.push_str(\"\\\\r\"),");
+    w.line("'\\t' => out.push_str(\"\\\\t\"),");
+    w.line("c if (c as u32) < 0x20 => out.push_str(&format!(\"\\\\u{:04x}\", c as u32)),");
+    w.line("c => out.push(c),");
+    w.dedent();
+    w.line("}");
+    w.dedent();
+    w.line("}");
+    w.line("out.push('\"');");
+    w.line("out");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
 fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.line(&format!("pub struct {}Parser {{", name));
     w.indent();
     w.line(&format!("tokens: Vec<{}Token>,", name));
     w.line("pos: usize,");
+    w.line("depth: usize,");
+    w.line("depth_limit: usize,");
     w.dedent();
     w.line("}");
     w.blank();
@@ -782,9 +866,22 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.line(&format!("impl {}Parser {{", name));
     w.indent();
 
+    w.line("pub const DEFAULT_MAX_DEPTH: usize = 512;");
+    w.blank();
+
     w.line(&format!("pub fn new(tokens: Vec<{}Token>) -> Self {{", name));
     w.indent();
-    w.line("Self { tokens, pos: 0 }");
+    w.line("Self { tokens, pos: 0, depth: 0, depth_limit: Self::DEFAULT_MAX_DEPTH }");
+    w.dedent();
+    w.line("}");
+    w.blank();
+
+    w.line("/// Override the maximum rule-nesting depth (default 512). Deeply");
+    w.line("/// nested input fails with `ParseError::DepthLimit` instead of");
+    w.line("/// overflowing the call stack.");
+    w.line("pub fn set_depth_limit(&mut self, limit: usize) {");
+    w.indent();
+    w.line("self.depth_limit = limit;");
     w.dedent();
     w.line("}");
     w.blank();
@@ -970,7 +1067,7 @@ fn alt_viability(w_name: &str, alt: &Alternative, pg: &ProcessedGrammar) -> Opti
 /// from the attempt that reached the furthest position is reported, which
 /// preserves deep syntax errors (e.g. `{"a":}` still reports the missing `}`).
 fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &ProcessedGrammar) {
-    let fn_name = format!("parse_{}", snake_case(&rule.name));
+    let fn_name = format!("parse_{}__inner", snake_case(&rule.name));
     w.line(&format!("fn {}(&mut self) -> Result<{}Node, {}ParseError> {{", fn_name, name, name));
     w.indent();
     w.line("let saved = self.pos;");
@@ -1016,6 +1113,31 @@ fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &
     w.dedent();
     w.line("}");
     w.blank();
+    gen_depth_wrapper(w, name, rule);
+}
+
+/// Emit the depth-guarding `parse_<rule>` wrapper around the
+/// `parse_<rule>__inner` implementation. Every rule invocation — direct,
+/// via trial dispatch, or inside a block — passes through here, so `depth`
+/// tracks active rule frames and caps stack usage on nested input.
+fn gen_depth_wrapper(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
+    let outer = format!("parse_{}", snake_case(&rule.name));
+    let inner = format!("parse_{}__inner", snake_case(&rule.name));
+    w.line(&format!("fn {}(&mut self) -> Result<{}Node, {}ParseError> {{", outer, name, name));
+    w.indent();
+    w.line("self.depth += 1;");
+    w.line("if self.depth > self.depth_limit {");
+    w.indent();
+    w.line("self.depth -= 1;");
+    w.line(&format!("return Err({}ParseError::DepthLimit(self.depth_limit));", name));
+    w.dedent();
+    w.line("}");
+    w.line(&format!("let r = self.{}();", inner));
+    w.line("self.depth -= 1;");
+    w.line("r");
+    w.dedent();
+    w.line("}");
+    w.blank();
 }
 
 fn gen_parser_rule_fn(
@@ -1033,7 +1155,7 @@ fn gen_parser_rule_fn(
         return;
     }
 
-    let fn_name = format!("parse_{}", snake_case(&rule.name));
+    let fn_name = format!("parse_{}__inner", snake_case(&rule.name));
     w.line(&format!("fn {}(&mut self) -> Result<{}Node, {}ParseError> {{", fn_name, name, name));
     w.indent();
     w.line(&format!("let mut children: Vec<{}Node> = Vec::new();", name));
@@ -1103,6 +1225,7 @@ fn gen_parser_rule_fn(
     w.dedent();
     w.line("}");
     w.blank();
+    gen_depth_wrapper(w, name, rule);
 }
 
 fn gen_parse_elements(
@@ -1415,6 +1538,7 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.indent();
     w.line(&format!("UnexpectedToken({}TokenKind, String, usize, usize),", name));
     w.line("NoRules,");
+    w.line("DepthLimit(usize),");
     w.line(&format!("LexError({}LexError),", name));
     w.dedent();
     w.line("}");
@@ -1428,6 +1552,7 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.indent();
     w.line(&format!("{}ParseError::UnexpectedToken(kind, text, line, col) => write!(f, \"Unexpected token '{{}}' ('{{}}') at line {{}} col {{}}\", kind, text, line, col),", name));
     w.line(&format!("{}ParseError::NoRules => write!(f, \"No parser rules defined\"),", name));
+    w.line(&format!("{}ParseError::DepthLimit(limit) => write!(f, \"Maximum parse depth {{}} exceeded\", limit),", name));
     w.line(&format!("{}ParseError::LexError(e) => write!(f, \"lexer error: {{}}\", e),", name));
     w.dedent();
     w.line("}");

@@ -351,14 +351,62 @@ pub enum SimpleNode {
     Token { kind: SimpleTokenKind, text: String },
 }
 
+impl SimpleNode {
+    pub fn to_json(&self) -> String {
+        match self {
+            SimpleNode::start { children } => {
+                let mut s = String::from("{\"rule\":\"start\",\"children\":[");
+                for (i, c) in children.iter().enumerate() {
+                    if i > 0 { s.push(','); }
+                    s.push_str(&c.to_json());
+                }
+                s.push_str("]}");
+                s
+            }
+            SimpleNode::Token { kind, text } => {
+                format!("{{\"token\":\"{:?}\",\"text\":{}}}", kind, simple_json_escape(text))
+            }
+        }
+    }
+}
+
+fn simple_json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
 pub struct SimpleParser {
     tokens: Vec<SimpleToken>,
     pos: usize,
+    depth: usize,
+    depth_limit: usize,
 }
 
 impl SimpleParser {
+    pub const DEFAULT_MAX_DEPTH: usize = 512;
+
     pub fn new(tokens: Vec<SimpleToken>) -> Self {
-        Self { tokens, pos: 0 }
+        Self { tokens, pos: 0, depth: 0, depth_limit: Self::DEFAULT_MAX_DEPTH }
+    }
+
+    /// Override the maximum rule-nesting depth (default 512). Deeply
+    /// nested input fails with `ParseError::DepthLimit` instead of
+    /// overflowing the call stack.
+    pub fn set_depth_limit(&mut self, limit: usize) {
+        self.depth_limit = limit;
     }
 
     pub fn parse(&mut self) -> Result<SimpleNode, SimpleParseError> {
@@ -392,11 +440,22 @@ impl SimpleParser {
         matches!(self.current().kind, SimpleTokenKind::HELLO)
     }
 
-    fn parse_start(&mut self) -> Result<SimpleNode, SimpleParseError> {
+    fn parse_start__inner(&mut self) -> Result<SimpleNode, SimpleParseError> {
         let mut children: Vec<SimpleNode> = Vec::new();
         children.push(SimpleNode::Token { kind: SimpleTokenKind::HELLO, text: self.expect(SimpleTokenKind::HELLO)?.text.clone() });
         children.push(SimpleNode::Token { kind: SimpleTokenKind::ID, text: self.expect(SimpleTokenKind::ID)?.text.clone() });
         Ok(SimpleNode::start { children })
+    }
+
+    fn parse_start(&mut self) -> Result<SimpleNode, SimpleParseError> {
+        self.depth += 1;
+        if self.depth > self.depth_limit {
+            self.depth -= 1;
+            return Err(SimpleParseError::DepthLimit(self.depth_limit));
+        }
+        let r = self.parse_start__inner();
+        self.depth -= 1;
+        r
     }
 
 }
@@ -465,6 +524,7 @@ impl std::error::Error for SimpleLexError {}
 pub enum SimpleParseError {
     UnexpectedToken(SimpleTokenKind, String, usize, usize),
     NoRules,
+    DepthLimit(usize),
     LexError(SimpleLexError),
 }
 
@@ -473,6 +533,7 @@ impl fmt::Display for SimpleParseError {
         match self {
             SimpleParseError::UnexpectedToken(kind, text, line, col) => write!(f, "Unexpected token '{}' ('{}') at line {} col {}", kind, text, line, col),
             SimpleParseError::NoRules => write!(f, "No parser rules defined"),
+            SimpleParseError::DepthLimit(limit) => write!(f, "Maximum parse depth {} exceeded", limit),
             SimpleParseError::LexError(e) => write!(f, "lexer error: {}", e),
         }
     }

@@ -267,8 +267,16 @@ class SimpleParser:
     def __init__(self, tokens: List[SimpleToken]):
         self.tokens = tokens
         self.pos = 0
+        self.depth = 0
+        self.depth_limit = 512
+
+    def set_depth_limit(self, limit: int) -> None:
+        self.depth_limit = limit
 
     def parse(self) -> SimpleNode:
+        import sys
+        need = self.depth_limit * 4 + 100
+        if sys.getrecursionlimit() < need: sys.setrecursionlimit(need)
         return self._parse_start()
 
     def _current(self) -> SimpleToken:
@@ -288,13 +296,23 @@ class SimpleParser:
         cur = self._current()
         raise ValueError(f'Unexpected token {cur.kind} ("{cur.text}") at line {cur.line} col {cur.col}')
 
-    def _parse_start(self) -> SimpleNode:
+    def _parse_start_inner(self) -> SimpleNode:
         node = SimpleNode(kind="start")
         tok = self._expect(SimpleTokenKind.HELLO)
         node.children.append(SimpleNode(kind='Token', text=tok.text, token_kind=tok.kind))
         tok = self._expect(SimpleTokenKind.ID)
         node.children.append(SimpleNode(kind='Token', text=tok.text, token_kind=tok.kind))
         return node
+
+    def _parse_start(self) -> SimpleNode:
+        self.depth += 1
+        if self.depth > self.depth_limit:
+            self.depth -= 1
+            raise ValueError(f'Maximum parse depth {self.depth_limit} exceeded')
+        try:
+            return self._parse_start_inner()
+        finally:
+            self.depth -= 1
 
 
 """Parse `input` end-to-end: run the lexer, then the parser."""
