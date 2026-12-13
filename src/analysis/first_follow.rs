@@ -418,4 +418,50 @@ mod tests {
         assert!(name.starts_with('U'));
         assert!(name.chars().all(|c| c.is_ascii_alphanumeric()));
     }
+
+    #[test]
+    fn test_literal_names_empty_and_unicode() {
+        assert_eq!(string_literal_to_token_name(""), "EMPTY");
+        // Multi-byte char → U + UTF-32BE hex bytes.
+        let name = string_literal_to_token_name("é");
+        assert!(name.starts_with('U'));
+        assert!(name.chars().all(|c| c.is_ascii_alphanumeric()));
+    }
+
+    #[test]
+    fn test_literal_names_all_punctuation_arms() {
+        // Every mapped punctuation arm produces its CamelCase suffix.
+        for (lit, suffix) in [
+            ("+", "Plus"), ("-", "Minus"), ("*", "Star"), ("/", "Slash"),
+            ("=", "Assign"), ("!", "Bang"), ("<", "Lt"), (">", "Gt"),
+            ("&", "Amp"), ("|", "Pipe"), ("^", "Caret"), ("%", "Percent"),
+            ("(", "Lparen"), (")", "Rparen"), ("[", "Lbrack"), ("]", "Rbrack"),
+            ("{", "Lbrace"), ("}", "Rbrace"), (";", "Semi"), (":", "Colon"),
+            (",", "Comma"), (".", "Dot"), ("@", "At"), ("#", "Hash"),
+            ("~", "Tilde"), ("?", "Question"),
+        ] {
+            assert_eq!(string_literal_to_token_name(lit), suffix, "literal {lit:?}");
+        }
+        // Whitespace-only literal strips to empty -> EMPTY.
+        assert_eq!(string_literal_to_token_name(" \t"), "EMPTY");
+    }
+
+    #[test]
+    fn test_first_follow_sets_via_process() {
+        // Exercises compute_first_sets / compute_follow_sets including
+        // nullable-prefix and epsilon paths through the public pipeline.
+        let src = r#"grammar FF;
+s: a b | ;
+a: 'x' b?;
+b: 'y' | 'z';
+"#;
+        let grammar = crate::parse_grammar_source(src).unwrap();
+        let pg = crate::analysis::ProcessedGrammar::process(grammar).unwrap();
+        assert!(pg.first_sets.contains_key("s"));
+        assert!(pg.first_sets.contains_key("a"));
+        assert!(pg.follow_sets.contains_key("s"));
+        // 's' can start with 'x' (via a) or be empty.
+        let s_first = &pg.first_sets["s"];
+        assert!(s_first.iter().any(|t| t.contains("x") || t.contains("X")));
+    }
 }

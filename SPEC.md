@@ -72,7 +72,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 ## Quality Bar
 
-- All changes must pass `cargo test` (currently 312 tests).
+- All changes must pass `cargo test` (currently 318 tests).
 - New codegen targets require integration tests in `tests/`.
 - New lexer/parser behavior requires unit tests alongside the component.
 - Public API changes must be reflected in `README.md` and `ARCHITECTURE.md`.

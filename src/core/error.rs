@@ -469,4 +469,62 @@ mod tests {
         assert_eq!(DiagnosticSeverity::Warning.to_string(), "warning");
         assert_eq!(DiagnosticSeverity::Info.to_string(), "info");
     }
+
+    #[test]
+    fn test_error_bag_full_api() {
+        let mut bag = ErrorBag::new();
+        assert!(bag.is_empty());
+        assert_eq!(bag.len(), 0);
+        assert!(!bag.has_errors());
+        assert!(bag.iter().next().is_none());
+
+        bag.push_error("first");
+        bag.push_warning("second");
+        bag.push_lexer(3, 4, "lex");
+        bag.push_parser(5, 6, "parse");
+        bag.extend([Diagnostic::info("info note")]);
+        assert_eq!(bag.len(), 5);
+        assert!(bag.has_errors());
+        assert!(bag.has_warnings());
+        assert_eq!(bag.error_count(), 3);
+        assert_eq!(bag.diagnostics().len(), 5);
+        assert_eq!(bag.iter().count(), 5);
+        assert!(bag.into_diagnostics().len() == 5);
+    }
+
+    #[test]
+    fn test_error_bag_to_error_branches() {
+        // Empty bag -> None.
+        assert!(ErrorBag::new().to_error().is_none());
+
+        // Single error diagnostic -> Parser error at its location.
+        let mut bag = ErrorBag::new();
+        bag.push_error("boom").push_error("x"); // two errors -> Multiple
+        bag.diagnostics.truncate(1);
+        let err = bag.to_error().expect("single error converts");
+        assert!(matches!(err, Error::Parser { .. }));
+
+        // Single non-error diagnostic -> ValidationFailed.
+        let mut bag = ErrorBag::new();
+        bag.extend([Diagnostic::warning("only a warning")]);
+        let err = bag.to_error().expect("single warning converts");
+        assert!(matches!(err, Error::ValidationFailed { .. }));
+
+        // Multiple diagnostics -> Error::Multiple.
+        let mut bag = ErrorBag::new();
+        bag.push_error("a");
+        bag.push_error("b");
+        let err = bag.to_error().expect("multiple converts");
+        assert!(matches!(err, Error::Multiple { .. }));
+    }
+
+    #[test]
+    fn test_diagnostic_info_and_builders() {
+        let d = Diagnostic::info("fyi")
+            .at(1, 2)
+            .with_note("because");
+        assert_eq!(d.severity, DiagnosticSeverity::Info);
+        assert!(d.location.is_some());
+        assert_eq!(d.note.as_deref(), Some("because"));
+    }
 }

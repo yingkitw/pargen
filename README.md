@@ -145,7 +145,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module layout and extension points.
 
 ```bash
 cargo build
-cargo test          # 312 tests
+cargo test          # 318 tests
 
 # `default-run = "pargen"` is set, so bare `cargo run --` works; use
 # `--bin pargen-mcp` for the MCP server.
