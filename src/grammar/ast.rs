@@ -807,4 +807,97 @@ mod tests {
         );
         assert!(modes.contains(&"DIRECTIVE_MODE".to_string()));
     }
+
+    // --- small helper coverage ------------------------------------------
+
+    #[test]
+    fn all_token_names_merges_specs_and_lexer_rules_deduped() {
+        let mut g = grammar_with(vec![], vec![]);
+        g.token_specs = vec!["SPEC".to_string(), "TOK".to_string()];
+        g.rules.push(lexer_rule("TOK", vec![])); // already in token_specs
+        g.rules.push(lexer_rule("OTHER", vec![]));
+        g.rules.push(parser_rule("start", vec![])); // parser rules excluded
+        assert_eq!(
+            g.all_token_names(),
+            vec!["SPEC".to_string(), "TOK".to_string(), "OTHER".to_string()]
+        );
+    }
+
+    #[test]
+    fn labeled_constructors_set_labels() {
+        let e = Element::labeled("lbl", ElementKind::RuleRef("r".into()));
+        assert_eq!(e.label.as_deref(), Some("lbl"));
+        let a = Alternative::labeled("alt", vec![token_ref("T")]);
+        assert_eq!(a.label.as_deref(), Some("alt"));
+        assert_eq!(a.elements.len(), 1);
+    }
+
+    #[test]
+    fn element_kind_predicates() {
+        let rr = ElementKind::RuleRef("r".into());
+        let tr = ElementKind::TokenRef("T".into());
+        let sl = ElementKind::StringLiteral("'x'".into());
+        let dot = ElementKind::Dot;
+
+        assert!(rr.is_rule_ref() && !tr.is_rule_ref() && !dot.is_rule_ref());
+        assert!(tr.is_token_ref() && sl.is_token_ref() && !rr.is_token_ref());
+        assert_eq!(rr.rule_name(), Some("r"));
+        assert_eq!(tr.rule_name(), None);
+        assert_eq!(tr.token_name(), Some("T"));
+        assert_eq!(sl.token_name(), None);
+        assert_eq!(dot.token_name(), None);
+    }
+
+    #[test]
+    fn charset_matches_and_regex_class() {
+        let cs = CharSetDef::new(vec![CharRange::range('a', 'z'), CharRange::single('0')], false);
+        assert!(cs.matches('m') && cs.matches('0') && !cs.matches('A'));
+        assert_eq!(cs.to_regex_class(), "[a-z0]");
+
+        let neg = CharSetDef::new(vec![CharRange::range('a', 'z')], true);
+        assert!(!neg.matches('m') && neg.matches('0'));
+        assert_eq!(neg.to_regex_class(), "[^a-z]");
+
+        // Special chars are regex-escaped.
+        let special = CharSetDef::new(
+            vec![CharRange::single(']'), CharRange::single('-'), CharRange::single('\\')],
+            false,
+        );
+        assert_eq!(special.to_regex_class(), "[\\]\\-\\\\]");
+
+        // Properties pass through verbatim.
+        let mut with_prop = CharSetDef::new(vec![CharRange::range('a', 'z')], false);
+        with_prop.properties.push("\\p{Lu}".to_string());
+        assert_eq!(with_prop.to_regex_class(), "[a-z\\p{Lu}]");
+    }
+
+    #[test]
+    fn char_range_single_and_range_contains() {
+        let s = CharRange::single('x');
+        assert!(s.contains('x') && !s.contains('y'));
+        let r = CharRange::range('0', '9');
+        assert!(r.contains('5') && !r.contains('a'));
+    }
+
+    #[test]
+    fn lexer_command_constructors_and_mode_target() {
+        assert_eq!(LexerCommand::skip().name, "skip");
+        assert_eq!(LexerCommand::channel("H").arg.as_deref(), Some("H"));
+        assert_eq!(LexerCommand::r#type("T").name, "type");
+        assert_eq!(LexerCommand::push_mode("M").arg.as_deref(), Some("M"));
+        assert_eq!(LexerCommand::pop_mode().name, "popMode");
+        assert_eq!(LexerCommand::mode("D").name, "mode");
+
+        assert_eq!(
+            LexerCommand::push_mode("M").mode_target(),
+            Some(ModeTarget::Named("M".to_string()))
+        );
+        assert_eq!(
+            LexerCommand::mode("D").mode_target(),
+            Some(ModeTarget::Named("D".to_string()))
+        );
+        assert_eq!(LexerCommand::pop_mode().mode_target(), Some(ModeTarget::Default));
+        assert_eq!(LexerCommand::skip().mode_target(), None);
+        assert_eq!(LexerCommand::channel("H").mode_target(), None);
+    }
 }

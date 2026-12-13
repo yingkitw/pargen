@@ -227,7 +227,7 @@ strip = true
 - [x] 28. Lexer engine port (Go/TS/Python/Java/C++/C): same backtracking matcher architecture as Rust — longest-match alt-set dispatchers, recursive seq matchers, checkpoint-quantifier backtracking, blk matchers, implicit-literal matchers, per-mode dispatch with mode commands. Per-target idioms (pair-returns, discriminated unions, tuples, LexResult holders, XLexResult out-struct). `lexer_matcher` disambiguates snake_case collisions (found via CLexer.g4). Verified: JSON.g4 + Mode.g4 functional on all 7 targets; CLexer.g4 compile-clean all 7 + Go tokenizes real C. 218 tests.
 - [x] 26. Parser dispatch parity (all 7 imperative targets): `parse<R>Alt<j>` attempt fns + ordered-backtracking dispatcher with token-cursor save/restore and best-error reporting; `blk<N>` block matchers fix `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` alternative choice (was broken in every target); C uses `p->failed` flag instead of exceptions. Fixed latent compile bugs in Java/C/C++/C++ lexers+enum (`!= null`, `csMatch` preds, `NULLKw`, C forward decls + `char_in_range` ordering). Java8Parser compiles for Rust/C++/C; JSON.g4 parses real JSON. 212 tests.
 
-**Test Summary**: 241 tests passing
+**Test Summary**: 280 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
@@ -303,14 +303,14 @@ Evidence-based scoring (0–5 per dimension, /30 total). Measured via `cargo llv
 
 | Dimension | Score | Evidence |
 |---|---|---|
-| Correctness & coverage | 4→5 | 241 tests green; `mcp.rs` now covered by `tests/mcp_test.rs` (11 tests — direct tool calls, JSON payloads). Found+fixed: `Parameters<()>` produced a `null` inputSchema → `PargenServer::new()` panicked, so `pargen-mcp` crashed on startup. Remaining holes: `main.rs` ~50%, `grammar/parser.rs` 76% |
+| Correctness & coverage | 4→5 | 280 tests green. Coverage now: `ast.rs` 96.5%, `lexer.rs` 87.7%, `parser.rs` 79.7%, `mcp.rs` 90.6%, `main.rs` 82.6% regions. Added 27 unit tests for grammar front-end helpers (charset_char escapes, rule modifiers/clauses, action scopes, charset/command helpers, string-literal + action-block lexing, bracket depth). Bug found+fixed: `@parser::members`-style scoped actions rejected `parser`/`lexer` keyword scopes in both strict and recover parse paths |
 | Generated-code fidelity | 3 → **5** | Was: compile-checked all 8 targets but only Rust functionally run. Fixed this iteration: `tests/functional_check.rs` runs generated parsers in Go/TS/Python/Java/C/C++ (Rust via `pargen parse` test) — all accept valid + reject invalid input |
 | Maintainability | 3 | ~70 pre-existing clippy warnings (`useless_format` ×37 etc.); codegen files 1000–1400 lines each |
 | Docs alignment | 5 | Full md audit this session + `tests/docs_sync.rs` guard |
 | Wiring & ergonomics | 4 | CLI (generate/check/init/parse), 5 MCP tools, lib API, `default-run` |
 | Footprint | 4 | ~95 deps (rmcp/tokio dominate); release bins ~1.6 MB |
 
-**Total: ~25/30.** Fixed this pass: `mcp.rs` 0%→tested (and a startup-crash bug). Next candidates: `main.rs` ~50% coverage; clippy cleanup deferred per Mature Module Policy (cosmetic, high churn).
+**Total: ~26/30.** Fixed this pass: `mcp.rs` 0%→tested (startup-crash bug), `main.rs` CLI e2e, grammar front-end unit coverage (ast 96%/lexer 88%/parser 80%). Remaining: deep parser recovery branches (~20% of parser.rs); clippy cleanup deferred per Mature Module Policy.
 
 ---
 

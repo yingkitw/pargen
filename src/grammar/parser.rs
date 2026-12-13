@@ -272,12 +272,16 @@ impl G4Parser {
         if self.expect_recover(G4TokenKind::At, diagnostics).is_none() {
             return None;
         }
-        let scope = if self.peek_kind() == G4TokenKind::Id
-            && self
-                .tokens
-                .get(self.pos + 1)
-                .map(|t| t.kind)
-                == Some(G4TokenKind::Colon)
+        // Scope names like `parser`/`lexer` in `@parser::members` lex as
+        // keyword tokens, not Id — accept them alongside plain identifiers.
+        let scope = if matches!(
+            self.peek_kind(),
+            G4TokenKind::Id | G4TokenKind::Parser | G4TokenKind::Lexer
+        ) && self
+            .tokens
+            .get(self.pos + 1)
+            .map(|t| t.kind)
+            == Some(G4TokenKind::Colon)
         {
             let s = self.advance().text;
             self.advance();
@@ -672,8 +676,11 @@ impl G4Parser {
 
     fn parse_action(&mut self, grammar: &mut Grammar) -> crate::core::Result<()> {
         self.expect(G4TokenKind::At)?;
-        let scope = if self.peek_kind() == G4TokenKind::Id
-            && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(G4TokenKind::Colon)
+        // `parser`/`lexer` in `@parser::members` lex as keyword tokens.
+        let scope = if matches!(
+            self.peek_kind(),
+            G4TokenKind::Id | G4TokenKind::Parser | G4TokenKind::Lexer
+        ) && self.tokens.get(self.pos + 1).map(|t| t.kind) == Some(G4TokenKind::Colon)
         {
             let s = self.advance().text;
             self.advance();
@@ -1778,5 +1785,150 @@ start: EOF;
         let grammar = G4Parser::test_parse(r#"grammar Test; A: 'A';"#).unwrap();
         let kind = &grammar.rules[0].alternatives[0].elements[0].kind;
         assert!(matches!(kind, ElementKind::StringLiteral(s) if s == "A"));
+    }
+
+    // --- charset_char escape decoding ---------------------------------
+
+    #[test]
+    fn test_charset_char_simple_escapes() {
+        let cases: &[(&[char], char)] = &[
+            (&['\\', 'n'], '\n'),
+            (&['\\', 'r'], '\r'),
+            (&['\\', 't'], '\t'),
+            (&['\\', 'b'], '\u{8}'),
+            (&['\\', 'f'], '\u{c}'),
+            (&['\\', '\\'], '\\'),
+            (&['\\', '\''], '\''),
+            (&['\\', '"'], '"'),
+            (&['\\', '-'], '-'),
+            (&['\\', '['], '['),
+            (&['\\', ']'], ']'),
+            (&['\\', '^'], '^'),
+            (&['\\', '~'], '~'),
+        ];
+        for (input, expected) in cases {
+            let (ch, next) = charset_char(input, 0);
+            assert_eq!(ch, *expected, "input {input:?}");
+            assert_eq!(next, 2, "input {input:?}");
+        }
+    }
+
+    #[test]
+    fn test_charset_char_plain_and_unknown_escape() {
+        assert_eq!(charset_char(&['a'], 0), ('a', 1));
+        // Unknown escapes decode to the escaped char itself (ANTLR-permissive).
+        assert_eq!(charset_char(&['\\', 'q'], 0), ('q', 2));
+        // Lone trailing backslash is literal.
+        assert_eq!(charset_char(&['\\'], 0), ('\\', 1));
+    }
+
+    #[test]
+    fn test_charset_char_unicode_escapes() {
+        assert_eq!(charset_char(&['\\', 'u', '0', '0', '4', '1'], 0), ('A', 6));
+        assert_eq!(
+            charset_char(&['\\', 'U', '0', '0', '0', '1', 'F', '6', '0', '0'], 0),
+            ('\u{1F600}', 10)
+        );
+        // Invalid hex falls back to the escape letter itself.
+        assert_eq!(charset_char(&['\\', 'u', 'Z', 'Z', 'Z', 'Z'], 0), ('u', 2));
+        // Truncated \u escape falls back too.
+        assert_eq!(charset_char(&['\\', 'u', '0', '0'], 0), ('u', 2));
+    }
+
+    // --- rule modifiers and clauses ------------------------------------
+
+    #[test]
+    fn test_parse_rule_modifiers() {
+        let grammar = G4Parser::test_parse(
+            "grammar T; public s: A; private fragment A: 'a'; protected fragment B: 'b';",
+        )
+        .unwrap();
+        let s = grammar.find_rule("s").unwrap();
+        assert!(s.modifiers.contains(&RuleModifier::Public));
+        let a = grammar.find_rule("A").unwrap();
+        assert!(a.is_fragment);
+        assert!(a.modifiers.contains(&RuleModifier::Private));
+        assert!(a.modifiers.contains(&RuleModifier::Fragment));
+        let b = grammar.find_rule("B").unwrap();
+        assert!(b.modifiers.contains(&RuleModifier::Protected));
+    }
+
+    #[test]
+    fn test_parse_rule_returns_throws_locals() {
+        let grammar = G4Parser::test_parse(
+            "grammar T; s returns [int x] throws E1, E2 locals [int i] : 'a';",
+        )
+        .unwrap();
+        let rule = grammar.find_rule("s").unwrap();
+        assert_eq!(rule.return_type.as_deref(), Some("int x"));
+        assert_eq!(rule.throws, vec!["E1".to_string(), "E2".to_string()]);
+        assert_eq!(rule.locals_decl.as_deref(), Some("int i"));
+    }
+
+    #[test]
+    fn test_parse_rule_embedded_action() {
+        let grammar = G4Parser::test_parse(
+            "grammar T; s @init {setup();} : 'a';",
+        )
+        .unwrap();
+        let rule = grammar.find_rule("s").unwrap();
+        assert_eq!(rule.alternatives.len(), 1);
+    }
+
+    // --- grammar-level blocks ------------------------------------------
+
+    #[test]
+    fn test_parse_tokens_channels_import_blocks() {
+        let grammar = G4Parser::test_parse(
+            "grammar T;\ntokens { X, Y }\nchannels { HIDDEN, ERROR }\nimport A, B;\ns: 'a';",
+        )
+        .unwrap();
+        assert_eq!(grammar.token_specs, vec!["X".to_string(), "Y".to_string()]);
+        assert_eq!(
+            grammar.channel_specs,
+            vec!["HIDDEN".to_string(), "ERROR".to_string()]
+        );
+        assert_eq!(grammar.imports, vec!["A".to_string(), "B".to_string()]);
+    }
+
+    #[test]
+    fn test_parse_grammar_actions_with_scope() {
+        let grammar = G4Parser::test_parse(
+            "grammar T;\n@parser::members {int x;}\n@header {#include <stdio.h>}\ns: 'a';",
+        )
+        .unwrap();
+        assert_eq!(grammar.actions.len(), 2);
+        assert_eq!(grammar.actions[0].scope.as_deref(), Some("parser"));
+        assert_eq!(grammar.actions[0].name, "members");
+        assert_eq!(grammar.actions[1].scope, None);
+        assert_eq!(grammar.actions[1].name, "header");
+        assert!(grammar.actions[1].content.contains("stdio.h"));
+    }
+
+    // --- error paths ----------------------------------------------------
+
+    #[test]
+    fn test_parse_trailing_input_is_error() {
+        // Lines 21-25: non-EOF token after the grammar → hard parse error.
+        let result = G4Parser::test_parse("grammar T; s: 'a'; garbage !!!");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_recover_malformed_lexer_command() {
+        // `->` followed by a non-name exercises the "Expected lexer command
+        // name" diagnostic path.
+        let (grammar, diags) = recover_parse("grammar T; A: 'a' -> 123;");
+        assert!(grammar.is_some());
+        assert!(diags.iter().any(|d| d.message.contains("lexer command")));
+    }
+
+    #[test]
+    fn test_recover_rule_missing_colon() {
+        // `s 'a';` — no colon → make_partial_rule path.
+        let (grammar, diags) = recover_parse("grammar T; s 'a'; t: 'b';");
+        let g = grammar.expect("grammar should recover");
+        assert!(g.find_rule("t").is_some());
+        assert!(!diags.is_empty());
     }
 }

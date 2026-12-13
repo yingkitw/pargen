@@ -1,0 +1,277 @@
+//! End-to-end tests for the `pargen` CLI binary (src/main.rs).
+//!
+//! Exercises every subcommand through `env!("CARGO_BIN_EXE_pargen")`:
+//! `generate`, `init`, `check`, and `parse` argument validation. Paths that
+//! need `rustc` are gated on its availability.
+
+use std::path::Path;
+use std::process::{Command, Output};
+
+const CALC_GRAMMAR: &str = r#"grammar Calc;
+
+start: expr EOF;
+expr: term (('+' | '-') term)*;
+term: factor (('*' | '/') factor)*;
+factor: NUMBER | '(' expr ')';
+NUMBER: [0-9]+;
+WS: [ \t\r\n]+ -> skip;
+"#;
+
+fn pargen() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_pargen"))
+}
+
+fn write_grammar(dir: &Path, name: &str, src: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, src).unwrap();
+    path
+}
+
+fn combined(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn rustc_available() -> bool {
+    Command::new("rustc")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+#[test]
+fn generate_rust_writes_parser_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+    let out_dir = dir.path().join("out");
+
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-l",
+            "rust",
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    let generated = out_dir.join("calc_parser.rs");
+    assert!(generated.exists(), "expected {} to exist", generated.display());
+    let src = std::fs::read_to_string(&generated).unwrap();
+    assert!(src.contains("parse_input"));
+}
+
+#[test]
+fn generate_unsupported_language_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-l",
+            "cobol",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("cobol") || combined(&out).contains("Unsupported"));
+}
+
+#[test]
+fn generate_missing_grammar_file_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            dir.path().join("nope.g4").to_str().unwrap(),
+            "-l",
+            "rust",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn generate_grammar_with_errors_exits_nonzero() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Bad.g4", "grammar ;\nstart: ;\n");
+
+    let out = pargen()
+        .args([
+            "generate",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-l",
+            "rust",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success(), "expected non-zero exit for broken grammar");
+    assert!(combined(&out).contains("error"), "expected diagnostics, got: {}", combined(&out));
+}
+
+#[test]
+fn init_creates_grammar_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let out_dir = dir.path().join("nested/out");
+
+    let out = pargen()
+        .args(["init", "-n", "MyLang", "-o", out_dir.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    let grammar = out_dir.join("MyLang.g4");
+    assert!(grammar.exists());
+    let src = std::fs::read_to_string(&grammar).unwrap();
+    assert!(src.contains("grammar MyLang;"));
+}
+
+#[test]
+fn check_valid_grammar_exits_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args(["check", "-g", grammar.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+}
+
+#[test]
+fn check_broken_grammar_exits_nonzero() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Bad.g4", "grammar ;\nstart: ;\n");
+
+    let out = pargen()
+        .args(["check", "-g", grammar.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+}
+
+#[test]
+fn parse_rejects_input_and_file_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+    let input_file = dir.path().join("in.txt");
+    std::fs::write(&input_file, "1+2").unwrap();
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1+2",
+            "-f",
+            input_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("mutually exclusive"));
+}
+
+#[test]
+fn parse_requires_input_or_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args(["parse", "-g", grammar.to_str().unwrap()])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("--input"));
+}
+
+#[test]
+fn parse_rejects_unknown_format_before_rustc() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1+2",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("unsupported format"));
+}
+
+#[test]
+fn parse_fails_clearly_without_rustc() {
+    // PATH emptied → the rustc lookup inside `pargen parse` must fail with a
+    // clear message (the binary itself is invoked by absolute path).
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1+2",
+        ])
+        .env("PATH", "")
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("rustc"), "got: {}", combined(&out));
+}
+
+#[test]
+fn parse_file_input_matches_inline_input() {
+    if !rustc_available() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+    let input_file = dir.path().join("expr.txt");
+    std::fs::write(&input_file, "2*3+4").unwrap();
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-f",
+            input_file.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    assert!(combined(&out).contains("expr"));
+}

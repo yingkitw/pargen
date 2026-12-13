@@ -1076,4 +1076,131 @@ mod tests {
         let (_tokens, diags) = G4Lexer::new("grammar Test; start: EOF;").tokenize_recover();
         assert!(diags.is_empty(), "expected no diagnostics, got {:?}", diags);
     }
+
+    // --- string literal escapes -----------------------------------------
+
+    fn string_literals(source: &str) -> Vec<String> {
+        G4Lexer::new(source)
+            .tokenize()
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == G4TokenKind::StringLit)
+            .map(|t| t.text)
+            .collect()
+    }
+
+    #[test]
+    fn test_string_literal_escape_decoding() {
+        let texts = string_literals(r"grammar T; A: 'a\nb' 'c\td' 'e\rf';");
+        assert_eq!(texts, vec!["a\nb".to_string(), "c\td".to_string(), "e\rf".to_string()]);
+    }
+
+    #[test]
+    fn test_string_literal_quote_escapes_and_doubling() {
+        // \' and \" decode; '' is ANTLR's doubled-quote escape.
+        let texts = string_literals(r#"grammar T; A: 'it\'s' 'say \"hi\"' 'it''s';"#);
+        assert_eq!(
+            texts,
+            vec![
+                "it's".to_string(),
+                "say \"hi\"".to_string(),
+                "it's".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn test_string_literal_unicode_escapes() {
+        let texts = string_literals(r"grammar T; A: 'A' 'B';");
+        assert_eq!(texts, vec!["A".to_string(), "B".to_string()]);
+        let texts = string_literals(r"grammar T; A: '\q';");
+        assert_eq!(texts, vec!["q".to_string()]); // unknown escape → literal char
+    }
+
+    #[test]
+    fn test_string_literal_unterminated_is_error() {
+        let result = G4Lexer::new("grammar T; A: 'abc\n;").tokenize();
+        assert!(result.is_err());
+    }
+
+    // --- action blocks ----------------------------------------------------
+
+    fn action_texts(source: &str) -> Vec<String> {
+        G4Lexer::new(source)
+            .tokenize()
+            .unwrap()
+            .into_iter()
+            .filter(|t| t.kind == G4TokenKind::Action)
+            .map(|t| t.text)
+            .collect()
+    }
+
+    #[test]
+    fn test_action_block_nested_braces_and_strings() {
+        // Inner braces must not terminate the block; quotes inside strings
+        // must not either.
+        let texts = action_texts(r#"grammar T; s: 'a' {if (x) { y('a}b'); } f("c}d"); };"#);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("if (x)"));
+        assert!(texts[0].contains("y('a}b')"));
+    }
+
+    #[test]
+    fn test_action_block_comments_and_escapes() {
+        // /* */ comments and \-escaped quotes inside strings are preserved.
+        let texts = action_texts(r#"grammar T; s: 'a' { /* note } tricky */ f('x\'y'); };"#);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("/* note } tricky */"));
+        assert!(texts[0].contains("'x\\'y'"));
+    }
+
+    #[test]
+    fn test_action_block_unterminated_is_error() {
+        let result = G4Lexer::new("grammar T; s: 'a' { foo(").tokenize();
+        assert!(result.is_err());
+    }
+
+    // --- bracket content ---------------------------------------------------
+
+    #[test]
+    fn test_bracket_content_nested_and_escaped() {
+        let tokens = G4Lexer::new("grammar T; s returns [int[3] x] : 'a';")
+            .tokenize()
+            .unwrap();
+        let content = tokens
+            .iter()
+            .find(|t| t.kind == G4TokenKind::BracketContent)
+            .expect("expected BracketContent token");
+        assert_eq!(content.text, "int[3] x");
+
+        // \] inside brackets must not terminate the scan.
+        let tokens = G4Lexer::new(r"grammar T; s returns [a\]b] : 'x';")
+            .tokenize()
+            .unwrap();
+        let content = tokens
+            .iter()
+            .find(|t| t.kind == G4TokenKind::BracketContent)
+            .unwrap();
+        assert_eq!(content.text, r"a\]b");
+    }
+
+    // --- misc tokens ---------------------------------------------------------
+
+    #[test]
+    fn test_number_and_double_char_operators() {
+        let kinds = token_kinds("options { x = 42; } a == b .. c -> d");
+        assert!(kinds.contains(&G4TokenKind::IntLit));
+        // `==` lexes as a single Assign token (text keeps the first char).
+        let toks = G4Lexer::new("a == b").tokenize().unwrap();
+        let assigns: Vec<_> = toks.iter().filter(|t| t.kind == G4TokenKind::Assign).collect();
+        assert_eq!(assigns.len(), 1);
+    }
+
+    #[test]
+    fn test_recover_unexpected_character_skipped() {
+        // A stray backtick is not a valid symbol → diagnostic + skip.
+        let (tokens, diags) = G4Lexer::new("grammar T; ` s: 'a';").tokenize_recover();
+        assert!(!diags.is_empty());
+        assert!(tokens.iter().any(|t| t.kind == G4TokenKind::Semi));
+    }
 }
