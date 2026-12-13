@@ -319,3 +319,4 @@ Evidence-based scoring (0–5 per dimension, /30 total). Measured via `cargo llv
 ---
 
 Last updated: 2026-11-01
+- [x] **Unknown lexer-command validation** — Done: `ProcessedGrammar::process` now rejects `-> <name>` commands outside ANTLR's set (`skip`, `channel`, `mode`, `pushMode`, `popMode`, `type`, `more`) — previously a typo like `-> skpi` was silently ignored by every target. `type(X)` arg validation unchanged. (`more` is accepted as a known command; its concat semantics remain unimplemented — same posture as other parsed-but-partial constructs.)

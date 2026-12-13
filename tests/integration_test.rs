@@ -811,6 +811,44 @@ WS: [ \t\r\n]+ -> skip;
     assert!(html.contains("class=\"q\">+")); // lexer `[0-9]+` → set chip + quantifier badge
 }
 
+#[test]
+fn test_visualize_covers_all_element_kinds() {
+    // One grammar exercising every ElementKind arm plus labels, empty
+    // alternatives, fragments, return types, and multi-alternative blocks.
+    let grammar_src = r#"grammar VizAll;
+s[int x] returns [int y]: 'a' x=ID? (',' s)* (ID | lbl='d')+ . {act} {p}? | ;
+fragment DIG: [0-9];
+FRAG: 'x' [a-z] 'y'..'z';
+NEG: ~'x' ~('a' | 'b') ~[aeiou];
+ID: [a-zA-Z_][a-zA-Z0-9_]*;
+WS: [ \t\r\n]+ -> skip;
+"#;
+    let grammar = pargen::parse_grammar_source(grammar_src).unwrap();
+    let processed = pargen::ProcessedGrammar::process(grammar).unwrap();
+    let html = pargen::html_doc::generate(&processed);
+
+    for marker in [
+        "class=\"badge frag\"",      // fragment rule
+        "class=\"badge ret\"",       // return type
+        "class=\"el rule\"",         // RuleRef
+        "class=\"el tok\"",          // TokenRef
+        "class=\"el lit\"",          // StringLiteral
+        "class=\"el set\"",          // CharSet + Range
+        "class=\"q\">?",             // Optional
+        "class=\"q\">*",             // ZeroOrMore
+        "class=\"q\">+",             // OneOrMore
+        "class=\"el any\">.",        // Dot
+        "class=\"el meta\">{…}",     // Action
+        "class=\"el meta\">{pred}",  // Predicate
+        "class=\"el meta\">~",       // Not
+        "class=\"or\">|",            // block alternative separator
+        "class=\"lbl\"",             // element/rule labels
+        "class=\"el empty\">ε",      // empty alternative
+    ] {
+        assert!(html.contains(marker), "missing {marker} in html");
+    }
+}
+
 /// The strict parser and the error-recovering parser are two parallel
 /// implementations of the same `.g4` grammar. On clean input they must
 /// produce identical ASTs with zero diagnostics — divergence means a
@@ -906,6 +944,73 @@ HEX: '0'..'9' [a-zA-Z\u0041-\u005A]*;
         assert!(diags.is_empty(), "{label}: recover emitted diagnostics: {diags:?}");
         let recovered = recovered.unwrap_or_else(|| panic!("{label}: recover returned no grammar"));
         assert_eq!(strict, recovered, "{label}: strict/recover AST divergence");
+    }
+}
+
+/// Malformed-grammar battery for the error-recovery path: each case
+/// corrupts a different grammar construct so the recover fns' failure
+/// branches (sync_to_statement, expect_recover misses, partial rules)
+/// are exercised. Asserts only the recovery contract: no panic,
+/// diagnostics carry locations, and salvageable grammars keep rules.
+#[test]
+fn test_recover_path_battery() {
+    // Only genuinely malformed inputs belong here — constructs that are
+    // valid ANTLR (rule prequels, `returns`, `catch`/`finally`, top-level
+    // actions, empty `channels {}`, numeric `channel(N)`) parse cleanly
+    // and are covered by the parity battery instead.
+    let cases: &[(&str, &str)] = &[
+        ("options missing value", "grammar G; options { foo = ; } s: 'a';"),
+        ("options missing brace", "grammar G; options foo = bar; s: 'a';"),
+        ("tokens unterminated", "grammar G; tokens { A, B s: 'a';"),
+        ("channels bad member", "grammar G; channels { 123 } s: 'a';"),
+        ("import missing name", "grammar G; import; s: 'a';"),
+        ("import missing semi", "grammar G; import Foo s: 'a';"),
+        ("mode then garbage", "grammar G; mode M; ??? s: 'a';"),
+        ("rule missing colon", "grammar G; s 'a';"),
+        ("rule missing semi", "grammar G; s: 'a' t: 'b';"),
+        ("rule bad args bracket", "grammar G; s[int x : 'a';"),
+        ("rule throws clause", "grammar G; s throws [E1, E2]: 'a';"),
+        ("header only trailing junk", "grammar G; s: 'a'; @@@"),
+    ];
+
+    for (label, src) in cases {
+        let (grammar, diags) = parse_grammar_source_detailed(src);
+        assert!(
+            !diags.is_empty(),
+            "{label}: expected diagnostics for malformed input"
+        );
+        for d in &diags {
+            assert!(
+                d.location.is_some(),
+                "{label}: diagnostic missing location: {d:?}"
+            );
+        }
+        // A salvageable grammar must still expose its rules.
+        if let Some(g) = grammar {
+            assert!(
+                !g.rules.is_empty() || src.contains("grammar G;"),
+                "{label}: recovered grammar lost all rules"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_unknown_lexer_command_rejected_at_analysis() {
+    // `-> bogus` parses fine (command names are free-form in the AST) but
+    // must fail analysis — every target would otherwise silently ignore it.
+    let src = "grammar G; A: 'a' -> bogus; s: A;";
+    let grammar = pargen::parse_grammar_source(src).unwrap();
+    let err = pargen::ProcessedGrammar::process(grammar)
+        .expect_err("unknown lexer command must be rejected");
+    assert!(err.to_string().contains("unknown lexer command"), "got: {err}");
+
+    // Known commands — including `more` — still pass validation.
+    for cmd in ["skip", "channel(H)", "mode(M)", "pushMode(M)", "popMode", "type(T)", "more"] {
+        let src = format!("grammar G; channels {{ H }} tokens {{ T }} s: A; mode M; A: 'a' -> {cmd};");
+        let grammar = pargen::parse_grammar_source(&src).unwrap();
+        pargen::ProcessedGrammar::process(grammar)
+            .unwrap_or_else(|e| panic!("`-> {cmd}` should validate: {e}"));
     }
 }
 

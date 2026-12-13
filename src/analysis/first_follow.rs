@@ -71,8 +71,13 @@ impl ProcessedGrammar {
     /// `tokens { ... }` spec, or an implicit literal token. Anything
     /// else would emit a reference to a nonexistent enum variant in
     /// every target. Mode/channel command args need no validation:
-    /// undeclared modes and channels are auto-collected.
+    /// undeclared modes and channels are auto-collected. Command names
+    /// must be in ANTLR's set — an unknown name (e.g. a `skpi` typo)
+    /// would otherwise be silently ignored by every target.
     fn validate_lexer_commands(grammar: &Grammar, implicit_tokens: &[String]) -> Result<()> {
+        const KNOWN_COMMANDS: &[&str] = &[
+            "skip", "channel", "mode", "pushMode", "popMode", "type", "more",
+        ];
         let mut valid: HashSet<&str> = grammar
             .token_specs
             .iter()
@@ -83,6 +88,14 @@ impl ProcessedGrammar {
 
         for rule in grammar.lexer_rules() {
             for cmd in &rule.commands {
+                if !KNOWN_COMMANDS.contains(&cmd.name.as_str()) {
+                    anyhow::bail!(
+                        "lexer rule {}: unknown lexer command `-> {}` (expected one of: {})",
+                        rule.name,
+                        cmd.name,
+                        KNOWN_COMMANDS.join(", ")
+                    );
+                }
                 if cmd.name == "type"
                     && let Some(arg) = &cmd.arg
                     && !valid.contains(arg.as_str())
