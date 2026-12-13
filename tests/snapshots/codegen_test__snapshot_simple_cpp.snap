@@ -231,19 +231,19 @@ class SimpleLexer {
             bool found = false;
 
             pos_ = sp.p; line_ = sp.l; col_ = sp.c;
-            if (match_i_d()) {
+            if (match_implicit_h_e_l_l_o()) {
                 if (pos_ > sp.p && (!found || pos_ > bestEnd)) {
                     bestEnd = pos_; bestIdx = 0; best = Pos{pos_, line_, col_}; found = true;
                 }
             }
             pos_ = sp.p; line_ = sp.l; col_ = sp.c;
-            if (match_w_s()) {
+            if (match_i_d()) {
                 if (pos_ > sp.p && (!found || pos_ > bestEnd)) {
                     bestEnd = pos_; bestIdx = 1; best = Pos{pos_, line_, col_}; found = true;
                 }
             }
             pos_ = sp.p; line_ = sp.l; col_ = sp.c;
-            if (match_implicit_h_e_l_l_o()) {
+            if (match_w_s()) {
                 if (pos_ > sp.p && (!found || pos_ > bestEnd)) {
                     bestEnd = pos_; bestIdx = 2; best = Pos{pos_, line_, col_}; found = true;
                 }
@@ -258,16 +258,16 @@ class SimpleLexer {
             switch (bestIdx) {
                 case 0: {
                     r.step = LexStep::Token;
-                    r.token = SimpleToken{SimpleTokenKind::ID, std::string(input_.substr(sp.p, bestEnd - sp.p)), sp.l, sp.c};
+                    r.token = SimpleToken{SimpleTokenKind::HELLO, input_.substr(sp.p, bestEnd - sp.p), sp.l, sp.c};
                     return r;
                 }
                 case 1: {
-                    r.step = LexStep::Skip; return r;
+                    r.step = LexStep::Token;
+                    r.token = SimpleToken{SimpleTokenKind::ID, std::string(input_.substr(sp.p, bestEnd - sp.p)), sp.l, sp.c};
+                    return r;
                 }
                 case 2: {
-                    r.step = LexStep::Token;
-                    r.token = SimpleToken{SimpleTokenKind::HELLO, input_.substr(sp.p, bestEnd - sp.p), sp.l, sp.c};
-                    return r;
+                    r.step = LexStep::Skip; return r;
                 }
             }
             return r;

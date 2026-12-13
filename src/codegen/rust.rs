@@ -593,14 +593,17 @@ fn gen_mode_dispatch(
     let fn_name = format!("try_match_mode_{}", mode.to_ascii_lowercase());
 
     let mut cands: Vec<DispatchCand> = Vec::new();
-    for rule in pg.grammar.lexer_rules_in_mode(mode_opt) {
-        if !rule.is_fragment {
-            cands.push(DispatchCand::Rule(rule));
-        }
-    }
+    // Implicit literals (string literals in parser rules) are defined
+    // before lexer rules, matching ANTLR: `'let'` beats `ID: [a-z]+` on
+    // equal-length matches because ties break by candidate order.
     if mode == DEFAULT_MODE {
         for (tok, _) in &pg.implicit_literals {
             cands.push(DispatchCand::Lit(tok.as_str()));
+        }
+    }
+    for rule in pg.grammar.lexer_rules_in_mode(mode_opt) {
+        if !rule.is_fragment {
+            cands.push(DispatchCand::Rule(rule));
         }
     }
 

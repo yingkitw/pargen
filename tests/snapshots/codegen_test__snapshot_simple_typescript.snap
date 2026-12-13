@@ -246,19 +246,19 @@ private match_i_d_alt0(idx: number): boolean {
       let bestEnd = -1, bestIdx = -1, bl = 0, bc = 0;
 
       this.pos = sp; this.line = sl; this.col = sc;
-      if (this.match_i_d()) {
+      if (this.match_implicit_h_e_l_l_o()) {
         if (this.pos > sp && this.pos > bestEnd) {
           bestEnd = this.pos; bestIdx = 0; bl = this.line; bc = this.col;
         }
       }
       this.pos = sp; this.line = sl; this.col = sc;
-      if (this.match_w_s()) {
+      if (this.match_i_d()) {
         if (this.pos > sp && this.pos > bestEnd) {
           bestEnd = this.pos; bestIdx = 1; bl = this.line; bc = this.col;
         }
       }
       this.pos = sp; this.line = sl; this.col = sc;
-      if (this.match_implicit_h_e_l_l_o()) {
+      if (this.match_w_s()) {
         if (this.pos > sp && this.pos > bestEnd) {
           bestEnd = this.pos; bestIdx = 2; bl = this.line; bc = this.col;
         }
@@ -272,16 +272,16 @@ private match_i_d_alt0(idx: number): boolean {
       switch (bestIdx) {
         case 0: {
           const text = this.input.substring(sp, bestEnd);
-          return { kind: 'token', token: { kind: SimpleTokenKind.ID, text, line: sl, col: sc } };
+          return { kind: 'token', token: { kind: SimpleTokenKind.HELLO, text, line: sl, col: sc } };
         }
         break;
         case 1: {
-          return { kind: 'skip' };
+          const text = this.input.substring(sp, bestEnd);
+          return { kind: 'token', token: { kind: SimpleTokenKind.ID, text, line: sl, col: sc } };
         }
         break;
         case 2: {
-          const text = this.input.substring(sp, bestEnd);
-          return { kind: 'token', token: { kind: SimpleTokenKind.HELLO, text, line: sl, col: sc } };
+          return { kind: 'skip' };
         }
         break;
       }

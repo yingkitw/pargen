@@ -240,19 +240,19 @@ public class SimpleParser {
             int bestEnd = -1, bestIdx = -1, bl = 0, bc = 0;
 
             pos = sp; line = sl; col = sc;
-            if (match_i_d()) {
+            if (match_implicit_h_e_l_l_o()) {
                 if (pos > sp && pos > bestEnd) {
                     bestEnd = pos; bestIdx = 0; bl = line; bc = col;
                 }
             }
             pos = sp; line = sl; col = sc;
-            if (match_w_s()) {
+            if (match_i_d()) {
                 if (pos > sp && pos > bestEnd) {
                     bestEnd = pos; bestIdx = 1; bl = line; bc = col;
                 }
             }
             pos = sp; line = sl; col = sc;
-            if (match_implicit_h_e_l_l_o()) {
+            if (match_w_s()) {
                 if (pos > sp && pos > bestEnd) {
                     bestEnd = pos; bestIdx = 2; bl = line; bc = col;
                 }
@@ -266,14 +266,14 @@ public class SimpleParser {
             switch (bestIdx) {
                 case 0: {
                     String text = input.substring(sp, bestEnd);
-                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.ID, text, sl, sc));
+                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.HELLO, text, sl, sc));
                 }
                 case 1: {
-                    return new LexResult(LexStep.Skip, null);
+                    String text = input.substring(sp, bestEnd);
+                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.ID, text, sl, sc));
                 }
                 case 2: {
-                    String text = input.substring(sp, bestEnd);
-                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.HELLO, text, sl, sc));
+                    return new LexResult(LexStep.Skip, null);
                 }
             }
             return new LexResult(LexStep.NoMatch, null);

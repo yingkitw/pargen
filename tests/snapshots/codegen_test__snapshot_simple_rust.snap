@@ -300,21 +300,21 @@ impl SimpleLexer {
         let mut best: Option<(usize, usize, usize, usize)> = None;
 
         self.pos = sp; self.line = sl; self.col = sc;
-        if let Some(_len) = self.match_i_d() {
+        if let Some(_len) = self.match_implicit_h_e_l_l_o() {
             let e = self.pos;
             if e > sp && best.map_or(true, |b| e > b.0) {
                 best = Some((e, self.line, self.col, 0));
             }
         }
         self.pos = sp; self.line = sl; self.col = sc;
-        if let Some(_len) = self.match_w_s() {
+        if let Some(_len) = self.match_i_d() {
             let e = self.pos;
             if e > sp && best.map_or(true, |b| e > b.0) {
                 best = Some((e, self.line, self.col, 1));
             }
         }
         self.pos = sp; self.line = sl; self.col = sc;
-        if let Some(_len) = self.match_implicit_h_e_l_l_o() {
+        if let Some(_len) = self.match_w_s() {
             let e = self.pos;
             if e > sp && best.map_or(true, |b| e > b.0) {
                 best = Some((e, self.line, self.col, 2));
@@ -328,14 +328,14 @@ impl SimpleLexer {
                 match i {
                     0 => {
                         let text = self.input[sp..p].iter().collect::<String>();
-                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::ID, text, sl, sc))
+                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::HELLO, text, sl, sc))
                     }
                     1 => {
-                        SimpleLexStep::Skip
+                        let text = self.input[sp..p].iter().collect::<String>();
+                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::ID, text, sl, sc))
                     }
                     2 => {
-                        let text = self.input[sp..p].iter().collect::<String>();
-                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::HELLO, text, sl, sc))
+                        SimpleLexStep::Skip
                     }
                     _ => unreachable!(),
                 }

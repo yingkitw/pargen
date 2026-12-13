@@ -71,6 +71,11 @@ pub struct GetGrammarInfoRequest {
     pub grammar_text: String,
 }
 
+/// Request for list_target_languages tool (no arguments; an empty struct so
+/// the generated inputSchema has root type "object" as the MCP spec requires)
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct ListTargetLanguagesRequest {}
+
 /// Response item for list_target_languages
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct LanguageInfo {
@@ -243,18 +248,15 @@ impl PargenServer {
     #[tool(description = "List all supported target languages for code generation")]
     pub async fn list_target_languages(
         &self,
-        _params: Parameters<()>,
+        _params: Parameters<ListTargetLanguagesRequest>,
     ) -> Result<CallToolResult, McpError> {
-        let languages = vec![
-            LanguageInfo { name: "rust".to_string(), description: "Rust language".to_string() },
-            LanguageInfo { name: "python".to_string(), description: "Python 3 language".to_string() },
-            LanguageInfo { name: "typescript".to_string(), description: "TypeScript language".to_string() },
-            LanguageInfo { name: "go".to_string(), description: "Go language".to_string() },
-            LanguageInfo { name: "java".to_string(), description: "Java language".to_string() },
-            LanguageInfo { name: "c".to_string(), description: "C language".to_string() },
-            LanguageInfo { name: "cpp".to_string(), description: "C++ language".to_string() },
-            LanguageInfo { name: "treesitter".to_string(), description: "Tree-sitter grammar.js".to_string() },
-        ];
+        let languages: Vec<LanguageInfo> = crate::codegen::SUPPORTED_LANGUAGES
+            .iter()
+            .map(|name| LanguageInfo {
+                name: name.to_string(),
+                description: format!("{name} language"),
+            })
+            .collect();
 
         let result = serde_json::json!({
             "languages": languages

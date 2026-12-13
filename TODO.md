@@ -17,7 +17,7 @@
 - `CodeGenerator` trait: `generate`, `target_language`
 - Unified `Error` / `Result` types with `thiserror`
 
-> **Note (2026-10-31 audit)**: these three traits are **unused** — no type implements them and no code calls them. The real extension point is `codegen::CodeGenerator` (`src/codegen/mod.rs`), which all 8 targets implement. `GrammarParser` and `SemanticAnalyzer` have no counterpart at all: the pipeline is concrete code (`G4Lexer`/`G4Parser` → `ProcessedGrammar::process` → `codegen::get_generator`). Because `pargen::CodeGenerator` re-exports the *core* one, writing a generator requires `use pargen::codegen::CodeGenerator`. Removal is tracked as a backlog item.
+> **Note**: RESOLVED 2026-11-01 — `src/core/traits.rs` was deleted entirely (all three traits were dead; `core::CodeGenerator` was itself unused — the real trait is `codegen::CodeGenerator` with `lang_name`/`file_extension`/`generate -> String`). `pargen::codegen::CodeGenerator` is now the only `CodeGenerator` in the public API.
 
 ### [x] 4. Add Serde Serialization to AST
 - Add `Serialize` / `Deserialize` derives to `Grammar`, `Rule`, `Alternative`, `Element`, etc.
@@ -227,7 +227,7 @@ strip = true
 - [x] 28. Lexer engine port (Go/TS/Python/Java/C++/C): same backtracking matcher architecture as Rust — longest-match alt-set dispatchers, recursive seq matchers, checkpoint-quantifier backtracking, blk matchers, implicit-literal matchers, per-mode dispatch with mode commands. Per-target idioms (pair-returns, discriminated unions, tuples, LexResult holders, XLexResult out-struct). `lexer_matcher` disambiguates snake_case collisions (found via CLexer.g4). Verified: JSON.g4 + Mode.g4 functional on all 7 targets; CLexer.g4 compile-clean all 7 + Go tokenizes real C. 218 tests.
 - [x] 26. Parser dispatch parity (all 7 imperative targets): `parse<R>Alt<j>` attempt fns + ordered-backtracking dispatcher with token-cursor save/restore and best-error reporting; `blk<N>` block matchers fix `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` alternative choice (was broken in every target); C uses `p->failed` flag instead of exceptions. Fixed latent compile bugs in Java/C/C++/C++ lexers+enum (`!= null`, `csMatch` preds, `NULLKw`, C forward decls + `char_in_range` ordering). Java8Parser compiles for Rust/C++/C; JSON.g4 parses real JSON. 212 tests.
 
-**Test Summary**: 223 tests passing
+**Test Summary**: 241 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
@@ -246,7 +246,7 @@ Doc-drift audit across `README.md`, `SPEC.md`, `ARCHITECTURE.md`, `TODO.md`, and
 
 ### High Value
 
-- [x] **Remove the unused `core/traits.rs` traits** — done 2026-11-01: deleted `GrammarParser`/`SemanticAnalyzer`, kept `CodeGenerator` (the only implemented trait); re-exports updated in `core/mod.rs` + `lib.rs`; version bumped 0.1.7 → 0.2.0.
+- [x] **Remove the unused `core/traits.rs` traits** — done 2026-11-01: `src/core/traits.rs` deleted entirely — `GrammarParser`, `SemanticAnalyzer`, AND `core::CodeGenerator` were all dead (the live trait is `codegen::CodeGenerator`). Re-exports removed from `core/mod.rs` + `lib.rs`; version bumped 0.1.7 → 0.2.0.
   - Success criterion: `grep -rn "GrammarParser\|SemanticAnalyzer" src/ tests/` returns nothing; `pargen::codegen::CodeGenerator` is the only `CodeGenerator` in the public API; `cargo test` stays green.
 - [x] **Single source of truth for the supported-language list** — done 2026-11-01: `codegen::SUPPORTED_LANGUAGES` is now the single list; `get_generator`'s error, `Error::UnsupportedLanguage`'s thiserror message, and the CLI help all derive from it (aliases documented as non-canonical).
 
@@ -259,7 +259,7 @@ Doc-drift audit across `README.md`, `SPEC.md`, `ARCHITECTURE.md`, `TODO.md`, and
 
 ### Lower Priority / Exploratory
 
-- [ ] **`parse` CLI subcommand** — Still a placeholder: it parses the grammar but never runs a generated parser against the input. Deferred until a target's runtime is embeddable.
+- [x] **`parse` CLI subcommand** — done 2026-11-01: generates the Rust parser into a temp dir, compiles a driver with `rustc` (`-A warnings`), runs it on `--input`/`--file`. Formats: `tree` (pretty CST via Debug) and `tokens`; others rejected. Requires `rustc` on PATH with a clear error otherwise. `load_grammar` helper deduplicates the generate/check/parse grammar-loading path. Also fixed ANTLR implicit-literal precedence: implicit tokens (`'let'` in parser rules) are now dispatched BEFORE lexer rules in all 7 imperative targets — previously `ID: [a-z]+` shadowed keywords. 224 tests.
 
 ---
 
@@ -280,6 +280,8 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 - [x] **Grammar import resolution** — Done (item 25): `import`/`tokenVocab` deps resolved recursively from sibling `.g4` files; verified against real grammars-v4 parser grammars.
 - [ ] **Channel support in generated lexers** — Reporting-only done (grammar-level detection in `Grammar::channels()` + CLI/MCP surfacing). Full routing (per-channel token filtering, parser-side channel awareness) still deferred — invasive across all 8 targets or at least the typed-CST Rust target.
 - [ ] **Benchmarks with `criterion`** — Initial baseline done (4 criterion targets in `benches/parser_codegen.rs`). Re-run with hand-written parsers (or `pest`/`lalrpop` references) for competitive numbers; add memory benches; expand to all 8 codegen targets, not just Rust.
+- [ ] **`generate --all` batch mode** — Emit every target (or a `--targets` subset) in one invocation instead of N commands. Trivial CLI win; pairs naturally with CI pipelines that want Rust+TS+tree-sitter together.
+- [ ] **`pargen parse --format json`** — Structured CST output. Needs either `serde::Serialize` on generated `Node` types or a small reflective walker (`children()`/`label()` accessors on `<Name>Node` — also useful API surface for users).
 - [ ] **WASM codegen target** — Enable browser-based grammar playgrounds (competitive with Ohm.js / Peggy).
 - [ ] **Swift / C# codegen targets** — ANTLR's strongest ecosystems beyond what pargen already covers.
 - [ ] **Grammar diff / migration tool** — Convert between ANTLR4 and Tree-sitter grammars bidirectionally (pargen already does ANTLR → Tree-sitter one-way).
@@ -295,4 +297,21 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 
 ---
 
-Last updated: 2026-10-31
+## Codebase Scorecard (2026-11-01, post-audit)
+
+Evidence-based scoring (0–5 per dimension, /30 total). Measured via `cargo llvm-cov` (88.2% regions / 87.6% lines overall).
+
+| Dimension | Score | Evidence |
+|---|---|---|
+| Correctness & coverage | 4→5 | 241 tests green; `mcp.rs` now covered by `tests/mcp_test.rs` (11 tests — direct tool calls, JSON payloads). Found+fixed: `Parameters<()>` produced a `null` inputSchema → `PargenServer::new()` panicked, so `pargen-mcp` crashed on startup. Remaining holes: `main.rs` ~50%, `grammar/parser.rs` 76% |
+| Generated-code fidelity | 3 → **5** | Was: compile-checked all 8 targets but only Rust functionally run. Fixed this iteration: `tests/functional_check.rs` runs generated parsers in Go/TS/Python/Java/C/C++ (Rust via `pargen parse` test) — all accept valid + reject invalid input |
+| Maintainability | 3 | ~70 pre-existing clippy warnings (`useless_format` ×37 etc.); codegen files 1000–1400 lines each |
+| Docs alignment | 5 | Full md audit this session + `tests/docs_sync.rs` guard |
+| Wiring & ergonomics | 4 | CLI (generate/check/init/parse), 5 MCP tools, lib API, `default-run` |
+| Footprint | 4 | ~95 deps (rmcp/tokio dominate); release bins ~1.6 MB |
+
+**Total: ~25/30.** Fixed this pass: `mcp.rs` 0%→tested (and a startup-crash bug). Next candidates: `main.rs` ~50% coverage; clippy cleanup deferred per Mature Module Policy (cosmetic, high churn).
+
+---
+
+Last updated: 2026-11-01

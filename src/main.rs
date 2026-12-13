@@ -38,9 +38,12 @@ enum Commands {
         grammar: PathBuf,
 
         #[arg(short, long, help = "Input text to parse")]
-        input: String,
+        input: Option<String>,
 
-        #[arg(short, long, help = "Output format (json, tree)", default_value = "tree")]
+        #[arg(short, long, help = "Read input from this file instead of --input")]
+        file: Option<PathBuf>,
+
+        #[arg(long, help = "Output format (tree, tokens)", default_value = "tree")]
         format: String,
     },
     Check {
@@ -70,22 +73,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
             lang,
             output,
         } => {
-            let grammar_path = grammar.to_string_lossy().to_string();
-            let source = std::fs::read_to_string(&grammar_path)?;
-            let (grammar_ast, diagnostics) = pargen::parse_grammar_source_detailed(&source);
-            let had_errors = print_diagnostics(&diagnostics);
-            let mut grammar_ast = match grammar_ast {
-                Some(g) => g,
-                None => {
-                    anyhow::bail!("Grammar could not be recovered; see diagnostics above");
-                }
-            };
-            if !grammar_ast.imports.is_empty() || grammar_ast.options.contains_key("tokenVocab") {
-                let base = std::path::Path::new(&grammar_path)
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."));
-                pargen::resolve_grammar_deps(&mut grammar_ast, base)?;
-            }
+            let (grammar_ast, had_errors) = load_grammar(&grammar)?;
             let output_str = output.to_string_lossy().to_string();
             pargen::generate(grammar_ast, &lang, &output_str)?;
             info!("Generated {} parser in {}", lang, output_str);
@@ -112,34 +100,21 @@ start: EOF;
         Commands::Parse {
             grammar,
             input,
+            file,
             format,
         } => {
-            let grammar_path = grammar.to_string_lossy().to_string();
-            let grammar_ast = pargen::parse_grammar_file(&grammar_path)?;
-            info!("Grammar: {} ({} rules)", grammar_ast.name, grammar_ast.rules.len());
-            debug!("Input: {}", input);
-            debug!("Format: {}", format);
-            info!("Note: Parsing requires the generated parser. Use 'pargen generate' first.");
-            Ok(ExitCode::from(0))
+            let input_text = match (&input, &file) {
+                (Some(_), Some(_)) => {
+                    anyhow::bail!("--input and --file are mutually exclusive");
+                }
+                (None, None) => anyhow::bail!("provide --input <text> or --file <path>"),
+                (Some(t), None) => t.clone(),
+                (None, Some(p)) => std::fs::read_to_string(p)?,
+            };
+            run_parse(&grammar, &input_text, &format)
         }
         Commands::Check { grammar } => {
-            let grammar_path = grammar.to_string_lossy().to_string();
-            let source = std::fs::read_to_string(&grammar_path)?;
-            let (grammar_ast, diagnostics) = pargen::parse_grammar_source_detailed(&source);
-            let had_errors = print_diagnostics(&diagnostics);
-            let grammar_ast = match grammar_ast {
-                Some(g) => g,
-                None => {
-                    anyhow::bail!("Grammar header could not be parsed; aborting");
-                }
-            };
-            let mut grammar_ast = grammar_ast;
-            if !grammar_ast.imports.is_empty() || grammar_ast.options.contains_key("tokenVocab") {
-                let base = std::path::Path::new(&grammar_path)
-                    .parent()
-                    .unwrap_or_else(|| std::path::Path::new("."));
-                pargen::resolve_grammar_deps(&mut grammar_ast, base)?;
-            }
+            let (grammar_ast, had_errors) = load_grammar(&grammar)?;
             info!("Grammar '{}' parsed (with possible recovery)", grammar_ast.name);
             info!("  Lexer rules: {}", grammar_ast.lexer_rules().len());
             info!("  Parser rules: {}", grammar_ast.parser_rules().len());
@@ -176,6 +151,122 @@ start: EOF;
             Ok(exit_code_for(had_errors))
         }
     }
+}
+
+/// Read a `.g4` file, recover from diagnostics, and resolve `import` /
+/// `tokenVocab` dependencies relative to the grammar's directory.
+/// Returns the grammar plus whether any error-severity diagnostics were
+/// printed (callers map that to a non-zero exit code).
+fn load_grammar(grammar: &std::path::Path) -> Result<(pargen::Grammar, bool)> {
+    let grammar_path = grammar.to_string_lossy().to_string();
+    let source = std::fs::read_to_string(&grammar_path)?;
+    let (grammar_ast, diagnostics) = pargen::parse_grammar_source_detailed(&source);
+    let had_errors = print_diagnostics(&diagnostics);
+    let mut grammar_ast = match grammar_ast {
+        Some(g) => g,
+        None => anyhow::bail!("Grammar could not be recovered; see diagnostics above"),
+    };
+    if !grammar_ast.imports.is_empty() || grammar_ast.options.contains_key("tokenVocab") {
+        let base = std::path::Path::new(&grammar_path)
+            .parent()
+            .unwrap_or_else(|| std::path::Path::new("."));
+        pargen::resolve_grammar_deps(&mut grammar_ast, base)?;
+    }
+    Ok((grammar_ast, had_errors))
+}
+
+/// `pargen parse`: generate the Rust parser for the grammar into a temp
+/// dir, compile a tiny driver with `rustc`, and run it on the input.
+/// This is the only target usable for `parse` today — it is the reference
+/// implementation and needs no external runtime.
+fn run_parse(grammar: &std::path::Path, input: &str, format: &str) -> Result<ExitCode> {
+    if !matches!(format, "tree" | "tokens") {
+        anyhow::bail!("unsupported format '{format}' (expected: tree, tokens)");
+    }
+    let (grammar_ast, _) = load_grammar(grammar)?;
+
+    rustc_available()?;
+
+    let work = std::env::temp_dir().join(format!("pargen-parse-{}", std::process::id()));
+    std::fs::create_dir_all(&work)?;
+    let result = run_parse_in(&work, &grammar_ast, input, format);
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+fn run_parse_in(
+    work: &std::path::Path,
+    grammar_ast: &pargen::Grammar,
+    input: &str,
+    format: &str,
+) -> Result<ExitCode> {
+    pargen::generate(grammar_ast.clone(), "rust", work.to_str().unwrap())?;
+
+    let module = format!("{}_parser", grammar_ast.name.to_lowercase());
+    let driver = match format {
+        "tokens" => format!(
+            r#"mod {module};
+fn main() {{
+    let input = std::env::args().nth(1).expect("usage: <input>");
+    let mut lx = {module}::{Name}Lexer::new(&input);
+    match lx.tokenize() {{
+        Ok(tokens) => {{
+            for t in tokens {{
+                println!("{{}} {{:?}} @{{}}:{{}}", t.kind, t.text, t.line, t.col);
+            }}
+        }}
+        Err(e) => {{ eprintln!("lex error: {{}}", e); std::process::exit(1); }}
+    }}
+}}
+"#,
+            module = module,
+            Name = grammar_ast.name,
+        ),
+        _ => format!(
+            r#"mod {module};
+fn main() {{
+    let input = std::env::args().nth(1).expect("usage: <input>");
+    match {module}::parse_input(&input) {{
+        Ok(tree) => println!("{{:#?}}", tree),
+        Err(e) => {{ eprintln!("parse error: {{}}", e); std::process::exit(1); }}
+    }}
+}}
+"#,
+            module = module,
+        ),
+    };
+    let driver_path = work.join("driver.rs");
+    std::fs::write(&driver_path, driver)?;
+
+    let bin = work.join("pargen-parse-bin");
+    let status = std::process::Command::new("rustc")
+        .args(["--edition", "2021", "-A", "warnings"])
+        .arg(&driver_path)
+        .arg("-o")
+        .arg(&bin)
+        .status()?;
+    if !status.success() {
+        anyhow::bail!("rustc failed to compile the generated parser");
+    }
+
+    let status = std::process::Command::new(&bin).arg(input).status()?;
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+fn rustc_available() -> Result<()> {
+    let ok = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        anyhow::bail!("`pargen parse` requires `rustc` on PATH (it compiles the generated Rust parser)");
+    }
+    Ok(())
 }
 
 fn print_diagnostics(diagnostics: &[Diagnostic]) -> bool {

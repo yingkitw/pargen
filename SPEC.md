@@ -23,11 +23,11 @@
 
 | Feature | Status |
 |---|---|
-| Lexer modes (`mode NAME;`) | Implemented in the Rust target; the other 7 targets parse modes but treat all rules as default-mode. |
+| Lexer modes (`mode NAME;`) | Implemented in all 7 imperative targets (Rust/Go/TypeScript/Python/Java/C/C++) with a real mode stack. Tree-sitter has no mode concept — its `grammar.js` is a token DSL. |
 | Visitor / listener traits | Implemented in the Rust target only. |
 | Semantic predicates (`{ ... }?`) | Detection + reporting only. Not enforced at runtime in any target. |
 | Lexer channels (`-> channel(NAME)`) | Detection + reporting only. Tokens are not routed by channel in any target. |
-| Grammar `import` / `tokenVocab` | Parsed but not merged across files. |
+| Grammar `import` / `tokenVocab` | Resolved recursively from sibling `.g4` files via `resolve_grammar_deps` (CLI `generate`/`check`/`parse`; MCP takes grammar text so deps are CLI-only). `.tokens` vocab files unsupported. |
 
 ## Technical Stack
 
@@ -72,7 +72,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 ## Quality Bar
 
-- All changes must pass `cargo test` (currently 223 tests).
+- All changes must pass `cargo test` (currently 241 tests).
 - New codegen targets require integration tests in `tests/`.
 - New lexer/parser behavior requires unit tests alongside the component.
 - Public API changes must be reflected in `README.md` and `ARCHITECTURE.md`.
@@ -87,7 +87,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 | `generate -g <file> -l <lang> -o <dir>` | Parse grammar and emit target-language parser |
 | `check -g <file>` | Validate grammar and report rule counts |
 | `init -n <name> -o <dir>` | Scaffold a minimal `.g4` file |
-| `parse -g <file> -i <input>` | Placeholder — requires generated parser |
+| `parse -g <file> (-i <text> \| -f <file>) [--format tree\|tokens]` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, and run it on the input (requires `rustc` on PATH) |
 
 ## MCP Tools (`pargen-mcp`)
 
@@ -105,4 +105,4 @@ See the Code Generation table above for the authoritative flag and extension map
 
 ---
 
-Last updated: 2026-10-31
+Last updated: 2026-11-01

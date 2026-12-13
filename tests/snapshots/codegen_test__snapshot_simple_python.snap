@@ -220,21 +220,21 @@ class SimpleLexer:
         bl = bc = 0
 
         self.pos, self.line, self.col = sp, sl, sc
-        if self._match_i_d():
+        if self._match_implicit_h_e_l_l_o():
             if self.pos > sp and self.pos > best_end:
                 best_end = self.pos
                 best_idx = 0
                 bl = self.line
                 bc = self.col
         self.pos, self.line, self.col = sp, sl, sc
-        if self._match_w_s():
+        if self._match_i_d():
             if self.pos > sp and self.pos > best_end:
                 best_end = self.pos
                 best_idx = 1
                 bl = self.line
                 bc = self.col
         self.pos, self.line, self.col = sp, sl, sc
-        if self._match_implicit_h_e_l_l_o():
+        if self._match_w_s():
             if self.pos > sp and self.pos > best_end:
                 best_end = self.pos
                 best_idx = 2
@@ -247,12 +247,12 @@ class SimpleLexer:
         self.pos, self.line, self.col = best_end, bl, bc
         if best_idx == 0:
             text = self.input[sp:best_end]
-            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.ID, text=text, line=sl, col=sc)
-        if best_idx == 1:
-            return _LExStep.Skip, None
-        if best_idx == 2:
-            text = self.input[sp:best_end]
             return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.HELLO, text=text, line=sl, col=sc)
+        if best_idx == 1:
+            text = self.input[sp:best_end]
+            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.ID, text=text, line=sl, col=sc)
+        if best_idx == 2:
+            return _LExStep.Skip, None
         return _LExStep.NoMatch, None  # unreachable
 
 

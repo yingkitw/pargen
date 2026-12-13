@@ -665,3 +665,73 @@ B: 'b';
     let grammar = pargen::parse_grammar_source(src).unwrap();
     pargen::analysis::ProcessedGrammar::process(grammar).unwrap();
 }
+
+/// `pargen parse` end-to-end: generates the Rust parser into a temp dir,
+/// compiles a driver with rustc, and runs it on the input. Requires
+/// rustc on PATH; skips silently otherwise.
+#[test]
+fn test_parse_cli_end_to_end() {
+    let rustc_ok = std::process::Command::new("rustc")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !rustc_ok {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("Calc.g4"),
+        "grammar Calc;\nstart: expr EOF;\nexpr: term (('+'|'-') term)*;\nterm: factor (('*'|'/') factor)*;\nfactor: NUMBER | '(' expr ')';\nNUMBER: [0-9]+;\nWS: [ \\t\\r\\n]+ -> skip;\n",
+    )
+    .unwrap();
+
+    let pargen = env!("CARGO_BIN_EXE_pargen");
+    let out = std::process::Command::new(pargen)
+        .args([
+            "parse",
+            "-g",
+            dir.path().join("Calc.g4").to_str().unwrap(),
+            "-i",
+            "1 + 2 * 3",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "pargen parse failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("expr"), "unexpected output: {stdout}");
+
+    // tokens format
+    let out = std::process::Command::new(pargen)
+        .args([
+            "parse",
+            "-g",
+            dir.path().join("Calc.g4").to_str().unwrap(),
+            "-i",
+            "1+2",
+            "--format",
+            "tokens",
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("NUMBER"));
+
+    // parse error → exit 1
+    let out = std::process::Command::new(pargen)
+        .args([
+            "parse",
+            "-g",
+            dir.path().join("Calc.g4").to_str().unwrap(),
+            "-i",
+            "1 +",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("parse error"));
+}

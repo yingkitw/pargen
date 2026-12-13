@@ -309,7 +309,7 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 			var bl, bc int
 
 			l.pos, l.line, l.col = sp, sl, sc
-			if l.match_i_d() {
+			if l.match_implicit_h_e_l_l_o() {
 				if l.pos > sp && l.pos > bestEnd {
 					bestEnd = l.pos
 					bestIdx = 0
@@ -318,7 +318,7 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 				}
 			}
 			l.pos, l.line, l.col = sp, sl, sc
-			if l.match_w_s() {
+			if l.match_i_d() {
 				if l.pos > sp && l.pos > bestEnd {
 					bestEnd = l.pos
 					bestIdx = 1
@@ -327,7 +327,7 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 				}
 			}
 			l.pos, l.line, l.col = sp, sl, sc
-			if l.match_implicit_h_e_l_l_o() {
+			if l.match_w_s() {
 				if l.pos > sp && l.pos > bestEnd {
 					bestEnd = l.pos
 					bestIdx = 2
@@ -344,12 +344,12 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 			switch bestIdx {
 				case 0:
 					text := string(l.input[sp:bestEnd])
-					return SimpleLexStepToken, SimpleToken{Kind: TokenID, Text: text, Line: sl, Col: sc}
-				case 1:
-					return SimpleLexStepSkip, SimpleToken{}
-				case 2:
-					text := string(l.input[sp:bestEnd])
 					return SimpleLexStepToken, SimpleToken{Kind: TokenHELLO, Text: text, Line: sl, Col: sc}
+				case 1:
+					text := string(l.input[sp:bestEnd])
+					return SimpleLexStepToken, SimpleToken{Kind: TokenID, Text: text, Line: sl, Col: sc}
+				case 2:
+					return SimpleLexStepSkip, SimpleToken{}
 			}
 			return SimpleLexStepNoMatch, SimpleToken{}
 		}

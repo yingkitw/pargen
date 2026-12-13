@@ -299,19 +299,19 @@ static void tryMatchModeDEFAULT_MODE(SimpleLexer* l, XLexResult* out) {
     int best_end = -1, best_idx = -1, bl = 0, bc = 0;
 
     l->pos = sp; l->line = sl; l->col = sc;
-    if (match_i_d(l)) {
+    if (match_implicit_h_e_l_l_o(l)) {
         if (l->pos > sp && l->pos > best_end) {
             best_end = l->pos; best_idx = 0; bl = l->line; bc = l->col;
         }
     }
     l->pos = sp; l->line = sl; l->col = sc;
-    if (match_w_s(l)) {
+    if (match_i_d(l)) {
         if (l->pos > sp && l->pos > best_end) {
             best_end = l->pos; best_idx = 1; bl = l->line; bc = l->col;
         }
     }
     l->pos = sp; l->line = sl; l->col = sc;
-    if (match_implicit_h_e_l_l_o(l)) {
+    if (match_w_s(l)) {
         if (l->pos > sp && l->pos > best_end) {
             best_end = l->pos; best_idx = 2; bl = l->line; bc = l->col;
         }
@@ -325,7 +325,7 @@ static void tryMatchModeDEFAULT_MODE(SimpleLexer* l, XLexResult* out) {
     switch (best_idx) {
         case 0: {
             out->step = 2;
-            out->kind = Simple_Token_ID;
+            out->kind = Simple_Token_HELLO;
             out->text = malloc(best_end - sp + 1);
             memcpy(out->text, l->input + sp, best_end - sp);
             out->text[best_end - sp] = '\0';
@@ -333,16 +333,16 @@ static void tryMatchModeDEFAULT_MODE(SimpleLexer* l, XLexResult* out) {
             return;
         }
         case 1: {
-            out->step = 1; return;
-        }
-        case 2: {
             out->step = 2;
-            out->kind = Simple_Token_HELLO;
+            out->kind = Simple_Token_ID;
             out->text = malloc(best_end - sp + 1);
             memcpy(out->text, l->input + sp, best_end - sp);
             out->text[best_end - sp] = '\0';
             out->line = sl; out->col = sc;
             return;
+        }
+        case 2: {
+            out->step = 1; return;
         }
     }
     return;
