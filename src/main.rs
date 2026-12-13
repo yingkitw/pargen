@@ -59,6 +59,16 @@ enum Commands {
         #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
         libs: Vec<PathBuf>,
     },
+    Visualize {
+        #[arg(short, long, help = "Path to the .g4 grammar file")]
+        grammar: PathBuf,
+
+        #[arg(short, long, help = "Output directory", default_value = ".")]
+        output: PathBuf,
+
+        #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
+        libs: Vec<PathBuf>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -163,6 +173,23 @@ start: EOF;
                 let skip = if rule.is_skip() { " (skip)" } else { "" };
                 debug!("  [{}] {}{} ({} alternatives)", kind, rule.name, skip, rule.alternatives.len());
             }
+            Ok(exit_code_for(had_errors))
+        }
+        Commands::Visualize {
+            grammar,
+            output,
+            libs,
+        } => {
+            let (grammar_ast, had_errors) = load_grammar(&grammar, &libs)?;
+            let processed = pargen::ProcessedGrammar::process(grammar_ast)?;
+            let html = pargen::html_doc::generate(&processed);
+            std::fs::create_dir_all(&output)?;
+            let out_path = output.join(format!(
+                "{}_docs.html",
+                processed.grammar.name.to_lowercase()
+            ));
+            std::fs::write(&out_path, html)?;
+            info!("Wrote grammar docs: {}", out_path.display());
             Ok(exit_code_for(had_errors))
         }
     }

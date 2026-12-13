@@ -227,7 +227,7 @@ strip = true
 - [x] 28. Lexer engine port (Go/TS/Python/Java/C++/C): same backtracking matcher architecture as Rust — longest-match alt-set dispatchers, recursive seq matchers, checkpoint-quantifier backtracking, blk matchers, implicit-literal matchers, per-mode dispatch with mode commands. Per-target idioms (pair-returns, discriminated unions, tuples, LexResult holders, XLexResult out-struct). `lexer_matcher` disambiguates snake_case collisions (found via CLexer.g4). Verified: JSON.g4 + Mode.g4 functional on all 7 targets; CLexer.g4 compile-clean all 7 + Go tokenizes real C. 218 tests.
 - [x] 26. Parser dispatch parity (all 7 imperative targets): `parse<R>Alt<j>` attempt fns + ordered-backtracking dispatcher with token-cursor save/restore and best-error reporting; `blk<N>` block matchers fix `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` alternative choice (was broken in every target); C uses `p->failed` flag instead of exceptions. Fixed latent compile bugs in Java/C/C++/C++ lexers+enum (`!= null`, `csMatch` preds, `NULLKw`, C forward decls + `char_in_range` ordering). Java8Parser compiles for Rust/C++/C; JSON.g4 parses real JSON. 212 tests.
 
-**Test Summary**: 289 tests passing
+**Test Summary**: 291 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
@@ -293,7 +293,7 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 
 - [ ] **Incremental parsing** — Tree-sitter's core advantage for editors. Requires GLR/incremental runtime, not just grammar.js export.
 - [x] **Tree-sitter query/highlight generation** — DONE (2026-11-01): `CodeGenerator::extra_files` hook + treesitter emits `<name>_highlights.scm` with heuristic captures (@comment/@string/@number/@keyword/@operator/@punctuation/@type/@variable) derived from lexer-rule names and string literals. `injections.scm`/`locals.scm`/folds remain possible follow-ups.
-- [ ] **Grammar visualization** — ANTLR plugins show railroad diagrams. Useful for documentation and grammar debugging.
+- [x] **Grammar visualization** — DONE (2026-11-01): `pargen visualize -g x.g4 -o dir` writes a self-contained `<name>_docs.html` (src/html_doc.rs) rendering every rule as styled element chips — rule/token/literal/charset colors, `?`/`*`/`+` quantifier badges, `|` alternative separators, fragment/return-type badges. True railroad SVG diagrams remain a possible upgrade.
 - [ ] **Online playground** — Web UI for paste-grammar-generate (Ohm.js, Peggy offer this).
 - [ ] **LALRPOP-style grammar macros** — Parameterized rule templates for DRY grammars (comma-separated lists, etc.).
 - [ ] **AST auto-generation** — ANTLR and LALRPOP build typed AST nodes; pargen generates parse functions only.

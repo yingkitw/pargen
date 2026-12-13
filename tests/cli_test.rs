@@ -380,3 +380,26 @@ fn parse_file_input_matches_inline_input() {
     assert!(out.status.success(), "stderr: {}", combined(&out));
     assert!(combined(&out).contains("expr"));
 }
+
+#[test]
+fn visualize_writes_html_doc() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+    let out_dir = dir.path().join("docs");
+
+    let out = pargen()
+        .args([
+            "visualize",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-o",
+            out_dir.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+
+    let html = std::fs::read_to_string(out_dir.join("calc_docs.html")).unwrap();
+    assert!(html.contains("<h1>Calc</h1>"));
+    assert!(html.contains("class=\"el rule\">expr"));
+}

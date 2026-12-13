@@ -86,6 +86,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 |---------|-------------|
 | `generate -g <file> -l <lang> -o <dir> [--lib <dir>]...` | Parse grammar and emit target-language parser; `<lang>` is a name, comma-separated list, or `all` |
 | `check -g <file> [--lib <dir>]...` | Validate grammar and report rule counts |
+| `visualize -g <file> -o <dir> [--lib <dir>]...` | Write a self-contained `<name>_docs.html` grammar browser (styled element chips per rule/alternative) |
 | `init -n <name> -o <dir>` | Scaffold a minimal `.g4` file |
 | `parse -g <file> (-i <text> \| -f <file>) [--format tree\|tokens\|json] [--lib <dir>]...` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, and run it on the input (requires `rustc` on PATH) |
 

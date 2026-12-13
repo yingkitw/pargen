@@ -785,3 +785,28 @@ fn test_parse_cli_end_to_end() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("parse error"));
 }
+
+#[test]
+fn test_visualize_generates_html_docs() {
+    let grammar_src = r#"grammar VizDoc;
+s: 'let' ID '=' expr ';' ;
+expr: expr '+' term | term;
+term: NUMBER | '(' expr ')' | STRING;
+ID: [a-zA-Z_][a-zA-Z0-9_]*;
+NUMBER: [0-9]+;
+STRING: '"' .*? '"';
+WS: [ \t\r\n]+ -> skip;
+"#;
+    let grammar = pargen::parse_grammar_source(grammar_src).unwrap();
+    let processed = pargen::ProcessedGrammar::process(grammar).unwrap();
+    let html = pargen::html_doc::generate(&processed);
+
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("<h1>VizDoc</h1>"));
+    assert!(html.contains("Parser rules"));
+    assert!(html.contains("Lexer rules"));
+    assert!(html.contains("class=\"el lit\">&lsquo;let&rsquo;"));
+    assert!(html.contains("class=\"el tok\">ID"));
+    assert!(html.contains("class=\"el rule\">expr"));
+    assert!(html.contains("class=\"q\">+")); // lexer `[0-9]+` → set chip + quantifier badge
+}

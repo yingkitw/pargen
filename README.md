@@ -122,6 +122,7 @@ cargo install --path .      # from a checkout
 
 ```bash
 pargen generate -g grammar.g4 -l <lang> -o output/ [--lib dir]...   # lang: rust, go, typescript, python, java, c, cpp, treesitter — or comma list / `all`
+pargen visualize -g grammar.g4 -o docs/                                # self-contained HTML grammar browser
 pargen check -g grammar.g4 [--lib dir]...                          # validate without generating
 pargen parse -g grammar.g4 -f input.txt [--lib dir]...             # parse text (--format tree|tokens|json; needs rustc)
 pargen init -n MyGrammar -o ./myproject             # scaffold a new grammar
