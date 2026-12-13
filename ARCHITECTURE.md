@@ -474,7 +474,7 @@ Subcommands:
 |---------|---------|
 | `generate` | Parse `.g4` and emit parser in target language |
 | `init` | Scaffold a minimal `.g4` file |
-| `parse` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, run it on `--input`/`--file` (`--format tree\|tokens`) |
+| `parse` | Generate the parser to a temp dir and run it on `--input`/`--file` (`--format tree\|tokens\|json`, `--lang rust\|python`; rust compiles a driver with `rustc`, python runs a driver script via `python3`) |
 | `check` | Parse grammar and report rule counts / diagnostics |
 
 `tracing_subscriber::fmt::init()` enables `RUST_LOG=info pargen ...` for structured logging.
@@ -500,9 +500,9 @@ Tests are organized by scope:
 | `tests/docs_sync.rs` | 1 | Asserts every `SUPPORTED_LANGUAGES` entry and its file extension is documented in SPEC.md's target table |
 | `tests/functional_check.rs` | 6 | Compiles AND runs a generated parser per imperative target (Go `go build`+run, TS `tsc`+`node`, Python `py_compile`-style driver, Java `javac`+`java`, C `gcc`+run, C++ `g++`+run); asserts valid input parses (`PARSE_OK`) and invalid input is rejected (`PARSE_ERR`). Rust covered by `test_parse_cli_end_to_end`. Skips per missing toolchain |
 | `tests/mcp_test.rs` | 13 | Calls each MCP tool method directly (no transport) and asserts on the JSON payloads; verifies `list_target_languages` matches `SUPPORTED_LANGUAGES`. Regression-guards the `Parameters<()>` → null inputSchema panic that crashed `pargen-mcp` on startup |
-| `tests/cli_test.rs` | 16 | End-to-end `pargen` binary tests via `CARGO_BIN_EXE_pargen`: `generate`/`init`/`check`/`parse` happy paths and error paths (bad lang, broken grammar, mutually exclusive `-i`/`-f`, missing input, unknown format, PATH-less rustc lookup). `parse` compile paths gated on rustc |
+| `tests/cli_test.rs` | 19 | End-to-end `pargen` binary tests via `CARGO_BIN_EXE_pargen`: `generate`/`init`/`check`/`parse`/`visualize` happy paths and error paths (bad lang, broken grammar, mutually exclusive `-i`/`-f`, missing input, unknown format, unsupported `--lang`, PATH-less rustc lookup). `parse` compile paths gated on rustc/python3 |
 
-**306 tests total**, all run with `cargo test`.
+**309 tests total**, all run with `cargo test`.
 
 ---
 

@@ -43,6 +43,14 @@ fn rustc_available() -> bool {
         .unwrap_or(false)
 }
 
+fn python3_available() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
 #[test]
 fn generate_rust_writes_parser_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -379,6 +387,85 @@ fn parse_file_input_matches_inline_input() {
 
     assert!(out.status.success(), "stderr: {}", combined(&out));
     assert!(combined(&out).contains("expr"));
+}
+
+#[test]
+fn parse_lang_python_emits_tree() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1+2",
+            "--lang",
+            "python",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("start"), "stdout: {}", stdout);
+}
+
+#[test]
+fn parse_lang_python_json_format() {
+    if !python3_available() {
+        eprintln!("skipping: python3 not available");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1",
+            "--lang",
+            "python",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(out.status.success(), "stderr: {}", combined(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.contains("\"rule\": \"start\""), "stdout: {}", stdout);
+    assert!(stdout.contains("\"token\": \"NUMBER\""), "stdout: {}", stdout);
+}
+
+#[test]
+fn parse_lang_rejects_unsupported_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let grammar = write_grammar(dir.path(), "Calc.g4", CALC_GRAMMAR);
+
+    let out = pargen()
+        .args([
+            "parse",
+            "-g",
+            grammar.to_str().unwrap(),
+            "-i",
+            "1",
+            "--lang",
+            "go",
+        ])
+        .output()
+        .unwrap();
+
+    assert!(!out.status.success());
+    assert!(combined(&out).contains("not supported"), "got: {}", combined(&out));
 }
 
 #[test]

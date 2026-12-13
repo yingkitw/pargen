@@ -124,7 +124,7 @@ cargo install --path .      # from a checkout
 pargen generate -g grammar.g4 -l <lang> -o output/ [--lib dir]...   # lang: rust, go, typescript, python, java, c, cpp, treesitter — or comma list / `all`
 pargen visualize -g grammar.g4 -o docs/                                # self-contained HTML grammar browser
 pargen check -g grammar.g4 [--lib dir]...                          # validate without generating
-pargen parse -g grammar.g4 -f input.txt [--lib dir]...             # parse text (--format tree|tokens|json; needs rustc)
+pargen parse -g grammar.g4 -f input.txt [--lang rust|python] [--format tree|tokens|json] [--lib dir]...  # parse text (rust needs rustc; python needs python3)
 pargen init -n MyGrammar -o ./myproject             # scaffold a new grammar
 pargen-mcp                                          # MCP server (stdio) for AI assistants
 ```
@@ -145,7 +145,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module layout and extension points.
 
 ```bash
 cargo build
-cargo test          # 295 tests
+cargo test          # 309 tests
 
 # `default-run = "pargen"` is set, so bare `cargo run --` works; use
 # `--bin pargen-mcp` for the MCP server.

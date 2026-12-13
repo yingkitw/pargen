@@ -49,6 +49,9 @@ enum Commands {
         #[arg(long, help = "Output format (tree, tokens, json)", default_value = "tree")]
         format: String,
 
+        #[arg(long, help = "Target language for the parse driver (rust, python)", default_value = "rust")]
+        lang: String,
+
         #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
         libs: Vec<PathBuf>,
     },
@@ -126,6 +129,7 @@ start: EOF;
             input,
             file,
             format,
+            lang,
             libs,
         } => {
             let input_text = match (&input, &file) {
@@ -136,7 +140,7 @@ start: EOF;
                 (Some(t), None) => t.clone(),
                 (None, Some(p)) => std::fs::read_to_string(p)?,
             };
-            run_parse(&grammar, &input_text, &format, &libs)
+            run_parse(&grammar, &input_text, &format, &lang, &libs)
         }
         Commands::Check { grammar, libs } => {
             let (grammar_ast, had_errors) = load_grammar(&grammar, &libs)?;
@@ -147,7 +151,7 @@ start: EOF;
             if preds.is_empty() {
                 info!("  Semantic predicates: 0");
             } else {
-                info!("  Semantic predicates: {} (not enforced by codegen yet)", preds.len());
+                info!("  Semantic predicates: {}", preds.len());
                 for p in &preds {
                     info!(
                         "    - {}[alt {}].{} = {{ {} }}?",
@@ -242,14 +246,14 @@ fn load_grammar(grammar: &std::path::Path, libs: &[PathBuf]) -> Result<(pargen::
     Ok((grammar_ast, had_errors))
 }
 
-/// `pargen parse`: generate the Rust parser for the grammar into a temp
-/// dir, compile a tiny driver with `rustc`, and run it on the input.
-/// This is the only target usable for `parse` today — it is the reference
-/// implementation and needs no external runtime.
+/// `pargen parse`: generate a parser for the grammar into a temp dir and
+/// run a small driver on the input. `rust` compiles the generated parser
+/// with `rustc`; `python` runs it under `python3` (no compile step).
 fn run_parse(
     grammar: &std::path::Path,
     input: &str,
     format: &str,
+    lang: &str,
     libs: &[PathBuf],
 ) -> Result<ExitCode> {
     if !matches!(format, "tree" | "tokens" | "json") {
@@ -257,16 +261,26 @@ fn run_parse(
     }
     let (grammar_ast, _) = load_grammar(grammar, libs)?;
 
-    rustc_available()?;
-
     let work = std::env::temp_dir().join(format!("pargen-parse-{}", std::process::id()));
     std::fs::create_dir_all(&work)?;
-    let result = run_parse_in(&work, &grammar_ast, input, format);
+    let result = match lang {
+        "rust" => {
+            rustc_available()?;
+            run_parse_rust(&work, &grammar_ast, input, format)
+        }
+        "python" => {
+            python3_available()?;
+            run_parse_python(&work, &grammar_ast, input, format)
+        }
+        other => anyhow::bail!(
+            "`pargen parse --lang {other}` is not supported yet (rust, python)"
+        ),
+    };
     let _ = std::fs::remove_dir_all(&work);
     result
 }
 
-fn run_parse_in(
+fn run_parse_rust(
     work: &std::path::Path,
     grammar_ast: &pargen::Grammar,
     input: &str,
@@ -348,9 +362,104 @@ fn rustc_available() -> Result<()> {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !ok {
-        anyhow::bail!("`pargen parse` requires `rustc` on PATH (it compiles the generated Rust parser)");
+        anyhow::bail!("`pargen parse --lang rust` requires `rustc` on PATH (it compiles the generated Rust parser)");
     }
     Ok(())
+}
+
+fn python3_available() -> Result<()> {
+    let ok = std::process::Command::new("python3")
+        .arg("--version")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if !ok {
+        anyhow::bail!("`pargen parse --lang python` requires `python3` on PATH");
+    }
+    Ok(())
+}
+
+/// `pargen parse --lang python`: generate the Python parser into the
+/// work dir and run a driver script that discovers the module, lexer
+/// class, and `parse_*` entry point by name convention.
+fn run_parse_python(
+    work: &std::path::Path,
+    grammar_ast: &pargen::Grammar,
+    input: &str,
+    format: &str,
+) -> Result<ExitCode> {
+    pargen::generate(grammar_ast.clone(), "python", work.to_str().expect("tempdir path is valid UTF-8"))?;
+
+    let driver = python_driver(work, format);
+    let driver_path = work.join("driver.py");
+    std::fs::write(&driver_path, driver)?;
+
+    let status = std::process::Command::new("python3")
+        .arg(&driver_path)
+        .arg(input)
+        .status()?;
+    Ok(if status.success() {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::from(1)
+    })
+}
+
+/// Emit the Python driver. Module/lexer/parse-fn names are discovered at
+/// runtime so grammar-name casing rules stay in one place (the generated
+/// file).
+fn python_driver(work: &std::path::Path, format: &str) -> String {
+    let work_lit = work.display().to_string().replace('\\', "\\\\").replace('"', "\\\"");
+    let body = match format {
+        "tokens" => r#"
+toks = lexer_cls(inp).tokenize()
+for t in toks:
+    print(t.kind.name, t.text, "@%d:%d" % (t.line, t.col))
+"#,
+        "json" => r#"
+def node_json(n):
+    if n.text is not None or n.token_kind is not None:
+        return {"token": n.token_kind.name if n.token_kind is not None else n.kind, "text": n.text}
+    return {"rule": n.kind, "children": [node_json(c) for c in n.children]}
+print(json.dumps(node_json(parse_fn(inp))))
+"#,
+        _ => r#"
+def show(n, d=0):
+    label = n.kind + (" '%s'" % n.text if n.text else "")
+    print("  " * d + label)
+    for c in n.children:
+        show(c, d + 1)
+show(parse_fn(inp))
+"#,
+    };
+    let body_indented = body
+        .lines()
+        .map(|l| {
+            if l.trim().is_empty() {
+                String::new()
+            } else {
+                format!("    {}", l)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        r#"import importlib, json, os, sys
+sys.path.insert(0, r"{work}")
+mod_name = next(f[:-3] for f in os.listdir(r"{work}") if f.endswith("_parser.py"))
+m = importlib.import_module(mod_name)
+lexer_cls = next(getattr(m, n) for n in dir(m) if n.endswith("Lexer"))
+parse_fn = next(getattr(m, n) for n in dir(m) if n.startswith("parse_") and n != "parse_input")
+inp = sys.argv[1]
+try:
+{body}
+except Exception as e:
+    print("parse error: %s" % e, file=sys.stderr)
+    sys.exit(1)
+"#,
+        work = work_lit,
+        body = body_indented
+    )
 }
 
 fn print_diagnostics(diagnostics: &[Diagnostic]) -> bool {
