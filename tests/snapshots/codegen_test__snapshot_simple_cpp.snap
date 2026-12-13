@@ -30,20 +30,18 @@ struct SimpleToken {
 
 class SimpleLexer {
     public:
-        explicit SimpleLexer(const std::string& input) : input_(input), pos_(0), line_(1), col_(1) {}
+        explicit SimpleLexer(const std::string& input) : input_(input), pos_(0), line_(1), col_(1), mode_("DEFAULT_MODE") {}
 
         std::vector<SimpleToken> tokenize() {
             std::vector<SimpleToken> tokens;
             while (pos_ < input_.size()) {
-                char c = input_[pos_];
-                if (std::isspace(static_cast<unsigned char>(c))) { advance(); continue; }
-                if (auto tok = tryMatchID()) {
-                    tokens.push_back(*tok); continue;
+                LexResult r;
+                if (mode_ == "DEFAULT_MODE") { r = tryMatchModeDEFAULT_MODE(); }
+                else { r.step = LexStep::NoMatch; }
+                if (r.step == LexStep::Token) { tokens.push_back(*r.token); }
+                else if (r.step == LexStep::NoMatch) {
+                    throw std::runtime_error("Unexpected character at line " + std::to_string(line_) + " col " + std::to_string(col_));
                 }
-                if (auto tok = tryMatchHELLO()) {
-                    tokens.push_back(*tok); continue;
-                }
-                throw std::runtime_error("Unexpected character at line " + std::to_string(line_) + " col " + std::to_string(col_));
             }
 
             tokens.push_back(SimpleToken{SimpleTokenKind::Eof, "", line_, col_});
@@ -51,10 +49,18 @@ class SimpleLexer {
         }
 
     private:
+        enum class LexStep { NoMatch, Skip, Token };
+        struct LexResult {
+            LexStep step = LexStep::NoMatch;
+            std::optional<SimpleToken> token;
+        };
+        struct Pos { size_t p; int l; int c; };
         std::string input_;
         size_t pos_;
         int line_;
         int col_;
+        std::string mode_;
+        std::vector<std::string> modeStack_;
 
         void advance() {
             if (pos_ < input_.size()) {
@@ -64,49 +70,207 @@ class SimpleLexer {
             }
         }
 
-        char peek(size_t offset = 0) const {
-            return (pos_ + offset < input_.size()) ? input_[pos_ + offset] : '\0';
-        }
-
-        std::optional<SimpleToken> tryMatchID() {
-            size_t saved_pos = pos_;
-            int saved_line = line_;
-            int saved_col = col_;
-            size_t start = pos_;
-            while (pos_ < input_.size() && csMatchID0(input_[pos_])) { advance(); }
-            if (pos_ == start) { pos_ = saved_pos; return std::nullopt; }
-            std::string text = input_.substr(start, pos_ - start);
-
-            return SimpleToken{SimpleTokenKind::ID, text, saved_line, saved_col};
-        }
-
-        bool csMatchID0(char c) const { return ('a' <= c && c <= 'z'); }
-
-        std::optional<SimpleToken> tryMatchWS() {
-            size_t saved_pos = pos_;
-            int saved_line = line_;
-            int saved_col = col_;
-            size_t start = pos_;
-            while (pos_ < input_.size() && csMatchWS0(input_[pos_])) { advance(); }
-            if (pos_ == start) { pos_ = saved_pos; return std::nullopt; }
-            std::string text = input_.substr(start, pos_ - start);
-
-            return std::nullopt;
-        }
-
-        bool csMatchWS0(char c) const { return c == ' ' || c == '\t' || c == '\n'; }
-
-        std::optional<SimpleToken> tryMatchHELLO() {
-            size_t saved_pos = pos_;
-            int saved_line = line_;
-            int saved_col = col_;
-            const std::string target = "hello";
-            for (size_t i = 0; i < target.size(); i++) {
-                if (peek(i) != target[i]) { pos_ = saved_pos; return std::nullopt; }
+        bool lit(const std::string& s) {
+            if (pos_ + s.size() > input_.size()) { return false; }
+            for (size_t i = 0; i < s.size(); i++) {
+                if (input_[pos_ + i] != s[i]) { return false; }
             }
-            std::string text = input_.substr(saved_pos, target.size());
-            for (size_t i = 0; i < target.size(); i++) { advance(); }
-            return SimpleToken{SimpleTokenKind::HELLO, text, saved_line, saved_col};
+            for (size_t i = 0; i < s.size(); i++) { advance(); }
+            return true;
+        }
+
+        template <typename F>
+        bool class1(F f) {
+            if (pos_ < input_.size()) {
+                char c = input_[pos_];
+                if (f(c)) { advance(); return true; }
+            }
+            return false;
+        }
+
+        bool match_blk_0() {
+            Pos sp{pos_, line_, col_};
+            Pos best{0, 0, 0};
+            bool found = false;
+
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_blk_0_alt0(0)) {
+                if (!found || pos_ > best.p) { best = Pos{pos_, line_, col_}; found = true; }
+            }
+
+            if (!found) { pos_ = sp.p; line_ = sp.l; col_ = sp.c; return false; }
+            pos_ = best.p; line_ = best.l; col_ = best.c;
+            return true;
+        }
+
+        bool match_blk_0_alt0(size_t idx) {
+            if (idx == 0) {
+                if (!class1([](char c) { return ('a' <= c && c <= 'z'); })) { return false; }
+                return match_blk_0_alt0(idx + 1);
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        bool match_blk_1() {
+            Pos sp{pos_, line_, col_};
+            Pos best{0, 0, 0};
+            bool found = false;
+
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_blk_1_alt0(0)) {
+                if (!found || pos_ > best.p) { best = Pos{pos_, line_, col_}; found = true; }
+            }
+
+            if (!found) { pos_ = sp.p; line_ = sp.l; col_ = sp.c; return false; }
+            pos_ = best.p; line_ = best.l; col_ = best.c;
+            return true;
+        }
+
+        bool match_blk_1_alt0(size_t idx) {
+            if (idx == 0) {
+                if (!class1([](char c) { return c == ' ' || c == '\t' || c == '\n'; })) { return false; }
+                return match_blk_1_alt0(idx + 1);
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        bool match_i_d() {
+            Pos sp{pos_, line_, col_};
+            Pos best{0, 0, 0};
+            bool found = false;
+
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_i_d_alt0(0)) {
+                if (!found || pos_ > best.p) { best = Pos{pos_, line_, col_}; found = true; }
+            }
+
+            if (!found) { pos_ = sp.p; line_ = sp.l; col_ = sp.c; return false; }
+            pos_ = best.p; line_ = best.l; col_ = best.c;
+            return true;
+        }
+
+        bool match_i_d_alt0(size_t idx) {
+            if (idx == 0) {
+                Pos s0{pos_, line_, col_};
+                if (!(match_blk_0() && pos_ > s0.p)) {
+                    pos_ = s0.p; line_ = s0.l; col_ = s0.c;
+                    return false;
+                }
+                std::vector<Pos> cps;
+                cps.push_back(Pos{pos_, line_, col_});
+                while (true) {
+                    Pos b{pos_, line_, col_};
+                    if (!(match_blk_0() && pos_ > b.p)) { break; }
+                    cps.push_back(Pos{pos_, line_, col_});
+                }
+                for (auto it = cps.rbegin(); it != cps.rend(); ++it) {
+                    pos_ = it->p; line_ = it->l; col_ = it->c;
+                    if (match_i_d_alt0(idx + 1)) { return true; }
+                }
+                pos_ = s0.p; line_ = s0.l; col_ = s0.c;
+                return false;
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        bool match_w_s() {
+            Pos sp{pos_, line_, col_};
+            Pos best{0, 0, 0};
+            bool found = false;
+
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_w_s_alt0(0)) {
+                if (!found || pos_ > best.p) { best = Pos{pos_, line_, col_}; found = true; }
+            }
+
+            if (!found) { pos_ = sp.p; line_ = sp.l; col_ = sp.c; return false; }
+            pos_ = best.p; line_ = best.l; col_ = best.c;
+            return true;
+        }
+
+        bool match_w_s_alt0(size_t idx) {
+            if (idx == 0) {
+                Pos s0{pos_, line_, col_};
+                if (!(match_blk_1() && pos_ > s0.p)) {
+                    pos_ = s0.p; line_ = s0.l; col_ = s0.c;
+                    return false;
+                }
+                std::vector<Pos> cps;
+                cps.push_back(Pos{pos_, line_, col_});
+                while (true) {
+                    Pos b{pos_, line_, col_};
+                    if (!(match_blk_1() && pos_ > b.p)) { break; }
+                    cps.push_back(Pos{pos_, line_, col_});
+                }
+                for (auto it = cps.rbegin(); it != cps.rend(); ++it) {
+                    pos_ = it->p; line_ = it->l; col_ = it->c;
+                    if (match_w_s_alt0(idx + 1)) { return true; }
+                }
+                pos_ = s0.p; line_ = s0.l; col_ = s0.c;
+                return false;
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        bool match_implicit_h_e_l_l_o() {
+            Pos sp{pos_, line_, col_};
+            if (lit("hello")) { return true; }
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            return false;
+        }
+
+        LexResult tryMatchModeDEFAULT_MODE() {
+            Pos sp{pos_, line_, col_};
+            size_t bestEnd = 0;
+            int bestIdx = -1;
+            Pos best{0, 0, 0};
+            bool found = false;
+
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_i_d()) {
+                if (pos_ > sp.p && (!found || pos_ > bestEnd)) {
+                    bestEnd = pos_; bestIdx = 0; best = Pos{pos_, line_, col_}; found = true;
+                }
+            }
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_w_s()) {
+                if (pos_ > sp.p && (!found || pos_ > bestEnd)) {
+                    bestEnd = pos_; bestIdx = 1; best = Pos{pos_, line_, col_}; found = true;
+                }
+            }
+            pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+            if (match_implicit_h_e_l_l_o()) {
+                if (pos_ > sp.p && (!found || pos_ > bestEnd)) {
+                    bestEnd = pos_; bestIdx = 2; best = Pos{pos_, line_, col_}; found = true;
+                }
+            }
+
+            if (!found) {
+                pos_ = sp.p; line_ = sp.l; col_ = sp.c;
+                return LexResult{};
+            }
+            pos_ = bestEnd; line_ = best.l; col_ = best.c;
+            LexResult r;
+            switch (bestIdx) {
+                case 0: {
+                    r.step = LexStep::Token;
+                    r.token = SimpleToken{SimpleTokenKind::ID, std::string(input_.substr(sp.p, bestEnd - sp.p)), sp.l, sp.c};
+                    return r;
+                }
+                case 1: {
+                    r.step = LexStep::Skip; return r;
+                }
+                case 2: {
+                    r.step = LexStep::Token;
+                    r.token = SimpleToken{SimpleTokenKind::HELLO, input_.substr(sp.p, bestEnd - sp.p), sp.l, sp.c};
+                    return r;
+                }
+            }
+            return r;
         }
 
     };

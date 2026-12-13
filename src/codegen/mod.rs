@@ -115,15 +115,6 @@ pub(crate) fn pascal_case(name: &str) -> String {
     result
 }
 
-pub(crate) fn camel_case(name: &str) -> String {
-    let pascal = pascal_case(name);
-    if let Some(c) = pascal.chars().next() {
-        format!("{}{}", c.to_ascii_lowercase(), &pascal[c.len_utf8()..])
-    } else {
-        pascal
-    }
-}
-
 pub(crate) fn escape_string(s: &str) -> String {
     s.replace('\\', "\\\\")
      .replace('"', "\\\"")
@@ -156,6 +147,89 @@ pub(crate) fn alt_first_token(alt: &crate::grammar::ast::Alternative) -> Option<
         }
         _ => None,
     }
+}
+
+/// Collect every `AltBlock` reachable through quantifier/group elements.
+/// Used by both lexer-side `( ... )` blocks and parser-side blocks; the
+/// pointer-keyed id map lets each target emit one matcher fn per block.
+pub(crate) fn collect_alt_blocks<'a>(
+    elements: &'a [crate::grammar::ast::Element],
+    out: &mut Vec<&'a crate::grammar::ast::AltBlock>,
+) {
+    use crate::grammar::ast::ElementKind;
+    for elem in elements {
+        match &elem.kind {
+            ElementKind::Optional(b)
+            | ElementKind::ZeroOrMore(b)
+            | ElementKind::OneOrMore(b)
+            | ElementKind::Group(b) => {
+                out.push(b);
+                for alt in &b.alternatives {
+                    collect_alt_blocks(&alt.elements, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Resolve a `RuleRef`/`TokenRef` inside a lexer rule to the matcher fn
+/// that implements it: another lexer rule's matcher, or an implicit
+/// literal token's matcher. Returns `None` for references with no
+/// lexer implementation (the alternative can never match).
+pub(crate) fn resolve_lexer_ref(pg: &ProcessedGrammar, name: &str) -> Option<String> {
+    lexer_matcher(pg, name)
+}
+
+/// Matcher fn name for a lexer rule or implicit literal token.
+///
+/// Matcher names are `match_<snake_case(name)>` for rules and
+/// `match_implicit_<snake_case(name)>` for implicit literals. When two
+/// referents collapse to the same identifier (e.g. `Static_assert` vs
+/// `StaticAssert` in CLexer.g4), a `__<index>` suffix is appended,
+/// where `<index>` is the referent's position in declaration order
+/// (lexer rules first, then implicit literals).
+pub(crate) fn lexer_matcher(pg: &ProcessedGrammar, name: &str) -> Option<String> {
+    // (base, owner) pairs in declaration order.
+    let mut entries: Vec<(String, &str)> = Vec::new();
+    for r in pg.lexer_rules() {
+        entries.push((snake_case(&r.name), r.name.as_str()));
+    }
+    for (tok, _) in &pg.implicit_literals {
+        entries.push((format!("implicit_{}", snake_case(tok)), tok.as_str()));
+    }
+
+    let is_rule = pg
+        .grammar
+        .find_rule(name)
+        .is_some_and(|r| r.is_lexer_rule());
+    let is_implicit = pg.implicit_literals.iter().any(|(n, _)| n == name);
+    let base = if is_rule {
+        snake_case(name)
+    } else if is_implicit {
+        format!("implicit_{}", snake_case(name))
+    } else {
+        return None;
+    };
+
+    let same: Vec<usize> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (b, _))| *b == base)
+        .map(|(i, _)| i)
+        .collect();
+    if same.len() <= 1 {
+        return Some(format!("match_{}", base));
+    }
+    // Position of this referent among same-base entries.
+    let idx = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (b, o))| *b == base && *o == name)
+        .map(|(i, _)| i)
+        .next()
+        .unwrap_or(same[0]);
+    Some(format!("match_{}__{}", base, idx))
 }
 
 /// True when a rule's alternatives need ordered backtracking trials instead of

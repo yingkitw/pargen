@@ -36,41 +36,52 @@ type SimpleToken struct {
 	Col  int
 }
 
+type SimpleLexerMode int
+
+const (
+	SimpleLexerModeDEFAULT_MODE SimpleLexerMode = iota
+)
+
+type SimpleLexStep int
+
+const (
+	SimpleLexStepNoMatch SimpleLexStep = iota
+	SimpleLexStepSkip
+	SimpleLexStepToken
+)
+
 type SimpleLexer struct {
-	input []rune
-	pos   int
-	line  int
-	col   int
+	input     []rune
+	pos       int
+	line      int
+	col       int
+	mode      SimpleLexerMode
+	modeStack []SimpleLexerMode
 }
 
 func NewSimpleLexer(input string) *SimpleLexer {
-	return &SimpleLexer{input: []rune(input), pos: 0, line: 1, col: 1}
+	return &SimpleLexer{input: []rune(input), pos: 0, line: 1, col: 1, mode: SimpleLexerModeDEFAULT_MODE, modeStack: nil}
 }
 
 func (l *SimpleLexer) Tokenize() ([]SimpleToken, error) {
 	var tokens []SimpleToken
 	for l.pos < len(l.input) {
-		c := l.input[l.pos]
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			l.advance()
-			continue
+		var step SimpleLexStep
+		var tok SimpleToken
+		switch l.mode {
+			case SimpleLexerModeDEFAULT_MODE: step, tok = l.tryMatchModeDEFAULT_MODE()
 		}
-		if tok, ok := l.tryMatchID(); ok {
-			tokens = append(tokens, tok)
-			continue
+		switch step {
+			case SimpleLexStepToken:
+				tokens = append(tokens, tok)
+			case SimpleLexStepSkip:
+			case SimpleLexStepNoMatch:
+				c := l.input[l.pos]
+				return nil, fmt.Errorf("unexpected character %c at line %d col %d", c, l.line, l.col)
 		}
-		if _, ok := l.tryMatchWS(); ok {
-			continue
-		}
-		if tok, ok := l.tryMatchHELLO(); ok {
-			tokens = append(tokens, tok)
-			continue
-		}
-		return nil, fmt.Errorf("unexpected character %c at line %d col %d", c, l.line, l.col)
 	}
-
-	tokens = append(tokens, SimpleToken{Kind: SimpleTokenEOF, Text: "", Line: l.line, Col: l.col})
-	return tokens, nil
+tokens = append(tokens, SimpleToken{Kind: SimpleTokenEOF, Text: "", Line: l.line, Col: l.col})
+return tokens, nil
 }
 
 func (l *SimpleLexer) advance() {
@@ -85,134 +96,345 @@ func (l *SimpleLexer) peek() (rune, bool) {
 	return 0, false
 }
 
-func (l *SimpleLexer) tryMatchID() (SimpleToken, bool) {
-	savedPos := l.pos
-	savedLine := l.line
-	savedCol := l.col
-	_ = savedPos
-	start := l.pos
-	for l.pos < len(l.input) {
-		c := l.input[l.pos]
-		if !charInRanges(c) { break }
+func (l *SimpleLexer) peekAt(off int) (rune, bool) {
+	if l.pos+off < len(l.input) { return l.input[l.pos+off], true }
+	return 0, false
+}
+
+func (l *SimpleLexer) lit(s string) bool {
+	rs := []rune(s)
+	if l.pos+len(rs) > len(l.input) { return false }
+	for i, c := range rs {
+		if l.input[l.pos+i] != c { return false }
+	}
+	for range rs { l.advance() }
+	return true
+}
+
+func (l *SimpleLexer) class1(f func(rune) bool) bool {
+	if c, ok := l.peek(); ok && f(c) {
 		l.advance()
+		return true
 	}
-	if l.pos == start { return SimpleToken{}, false }
-	text := string(l.input[start:l.pos])
-
-	return SimpleToken{Kind: TokenID, Text: text, Line: savedLine, Col: savedCol}, true
-}
-
-func (l *SimpleLexer) tryMatchWS() (SimpleToken, bool) {
-	savedPos := l.pos
-	savedLine := l.line
-	savedCol := l.col
-	_ = savedPos
-	start := l.pos
-	for l.pos < len(l.input) {
-		c := l.input[l.pos]
-		if !charInRanges(c) { break }
-		l.advance()
-	}
-	if l.pos == start { return SimpleToken{}, false }
-	text := string(l.input[start:l.pos])
-
-	return SimpleToken{Kind: TokenWS, Text: text, Line: savedLine, Col: savedCol}, true
-}
-
-func (l *SimpleLexer) tryMatchHELLO() (SimpleToken, bool) {
-	savedPos := l.pos
-	savedLine := l.line
-	savedCol := l.col
-	target := "hello"
-	for i, c := range target {
-		if l.pos + i >= len(l.input) || l.input[l.pos + i] != c { return SimpleToken{}, false }
-	}
-	text := string(l.input[savedPos:savedPos+len(target)])
-	for _ = range target { l.advance() }
-	return SimpleToken{Kind: TokenHELLO, Text: text, Line: savedLine, Col: savedCol}, true
-}
-
-type SimpleNode struct {
-	Kind     string
-	Children []*SimpleNode
-	Token    *SimpleToken
-}
-
-func NewSimpleNode(kind string) *SimpleNode {
-	return &SimpleNode{Kind: kind, Children: []*SimpleNode{}}
-}
-
-func NewTokenNode(tok SimpleToken) *SimpleNode {
-	return &SimpleNode{Kind: "Token", Token: &tok, Children: []*SimpleNode{}}
-}
-
-func (n *SimpleNode) AddChild(child *SimpleNode) {
-	n.Children = append(n.Children, child)
-}
-
-type SimpleParser struct {
-	tokens []SimpleToken
-	pos    int
-}
-
-func NewSimpleParser(tokens []SimpleToken) *SimpleParser {
-	return &SimpleParser{tokens: tokens, pos: 0}
-}
-
-func (p *SimpleParser) Parse() (*SimpleNode, error) {
-	return p.parseStart()
-}
-
-func (p *SimpleParser) current() SimpleToken {
-	if p.pos < len(p.tokens) { return p.tokens[p.pos] }
-	return p.tokens[len(p.tokens)-1]
-}
-
-func (p *SimpleParser) matchToken(kind SimpleTokenKind) (SimpleToken, bool) {
-	if p.current().Kind == kind {
-		tok := p.tokens[p.pos]
-		p.pos++
-		return tok, true
-	}
-	return SimpleToken{}, false
-}
-
-func (p *SimpleParser) expect(kind SimpleTokenKind) (SimpleToken, error) {
-	if tok, ok := p.matchToken(kind); ok {
-		return tok, nil
-	}
-	cur := p.current()
-	return SimpleToken{}, fmt.Errorf("unexpected token %v ('%s') at line %d col %d", cur.Kind, cur.Text, cur.Line, cur.Col)
-}
-
-func (p *SimpleParser) parseStart() (*SimpleNode, error) {
-	node := NewSimpleNode("start")
-	if tok, err := p.expect(TokenHELLO); err != nil { return nil, err } else { node.AddChild(NewTokenNode(tok)) }
-	if tok, err := p.expect(TokenID); err != nil { return nil, err } else { node.AddChild(NewTokenNode(tok)) }
-	return node, nil
-}
-
-type SimpleLexError struct {
-	Msg  string
-	Line int
-	Col  int
-}
-
-func (e SimpleLexError) Error() string {
-	return fmt.Sprintf("%s at line %d col %d", e.Msg, e.Line, e.Col)
-}
-
-type SimpleParseError struct {
-	Msg  string
-	Line int
-	Col  int
-}
-
-func (e SimpleParseError) Error() string {
-	return fmt.Sprintf("%s at line %d col %d", e.Msg, e.Line, e.Col)
-}
-
-func charInRanges(c rune) bool {
-	// Implement based on grammar charset ranges
 	return false
 }
+
+func (l *SimpleLexer) match_blk_0() bool {
+	sp, sl, sc := l.pos, l.line, l.col
+	best := -1
+	var bl, bc int
+
+	l.pos, l.line, l.col = sp, sl, sc
+	if l.match_blk_0_alt0(0) {
+		if l.pos > best {
+			best = l.pos
+			bl = l.line
+			bc = l.col
+		}
+	}
+
+	if best < 0 {
+		l.pos, l.line, l.col = sp, sl, sc
+		return false
+	}
+	l.pos, l.line, l.col = best, bl, bc
+	return true
+}
+
+func (l *SimpleLexer) match_blk_0_alt0(idx int) bool {
+	switch idx {
+		case 0:
+			if !l.class1(func(c rune) bool { return ('a' <= c && c <= 'z') }) { return false }
+			return l.match_blk_0_alt0(idx + 1)
+		case 1:
+			return true
+		default:
+			return false
+	}
+}
+
+func (l *SimpleLexer) match_blk_1() bool {
+	sp, sl, sc := l.pos, l.line, l.col
+	best := -1
+	var bl, bc int
+
+	l.pos, l.line, l.col = sp, sl, sc
+	if l.match_blk_1_alt0(0) {
+		if l.pos > best {
+			best = l.pos
+			bl = l.line
+			bc = l.col
+		}
+	}
+
+	if best < 0 {
+		l.pos, l.line, l.col = sp, sl, sc
+		return false
+	}
+	l.pos, l.line, l.col = best, bl, bc
+	return true
+}
+
+func (l *SimpleLexer) match_blk_1_alt0(idx int) bool {
+	switch idx {
+		case 0:
+			if !l.class1(func(c rune) bool { return c == ' ' || c == '\t' || c == '\n' }) { return false }
+			return l.match_blk_1_alt0(idx + 1)
+		case 1:
+			return true
+		default:
+			return false
+	}
+}
+
+func (l *SimpleLexer) match_i_d() bool {
+	sp, sl, sc := l.pos, l.line, l.col
+	best := -1
+	var bl, bc int
+
+	l.pos, l.line, l.col = sp, sl, sc
+	if l.match_i_d_alt0(0) {
+		if l.pos > best {
+			best = l.pos
+			bl = l.line
+			bc = l.col
+		}
+	}
+
+	if best < 0 {
+		l.pos, l.line, l.col = sp, sl, sc
+		return false
+	}
+	l.pos, l.line, l.col = best, bl, bc
+	return true
+}
+
+func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
+	switch idx {
+		case 0:
+			s0p, s0l, s0c := l.pos, l.line, l.col
+			if !(l.match_blk_0() && l.pos > s0p) {
+				l.pos, l.line, l.col = s0p, s0l, s0c
+				return false
+			}
+			cps := [][3]int{{l.pos, l.line, l.col}}
+			for {
+				b := [3]int{l.pos, l.line, l.col}
+				if l.match_blk_0() && l.pos > b[0] {
+					cps = append(cps, [3]int{l.pos, l.line, l.col})
+					} else {
+						break
+					}
+				}
+				for i := len(cps) - 1; i >= 0; i-- {
+					cp := cps[i]
+					l.pos, l.line, l.col = cp[0], cp[1], cp[2]
+					if l.match_i_d_alt0(idx + 1) { return true }
+				}
+				l.pos, l.line, l.col = s0p, s0l, s0c
+				return false
+			case 1:
+				return true
+			default:
+				return false
+		}
+	}
+
+	func (l *SimpleLexer) match_w_s() bool {
+		sp, sl, sc := l.pos, l.line, l.col
+		best := -1
+		var bl, bc int
+
+		l.pos, l.line, l.col = sp, sl, sc
+		if l.match_w_s_alt0(0) {
+			if l.pos > best {
+				best = l.pos
+				bl = l.line
+				bc = l.col
+			}
+		}
+
+		if best < 0 {
+			l.pos, l.line, l.col = sp, sl, sc
+			return false
+		}
+		l.pos, l.line, l.col = best, bl, bc
+		return true
+	}
+
+	func (l *SimpleLexer) match_w_s_alt0(idx int) bool {
+		switch idx {
+			case 0:
+				s0p, s0l, s0c := l.pos, l.line, l.col
+				if !(l.match_blk_1() && l.pos > s0p) {
+					l.pos, l.line, l.col = s0p, s0l, s0c
+					return false
+				}
+				cps := [][3]int{{l.pos, l.line, l.col}}
+				for {
+					b := [3]int{l.pos, l.line, l.col}
+					if l.match_blk_1() && l.pos > b[0] {
+						cps = append(cps, [3]int{l.pos, l.line, l.col})
+						} else {
+							break
+						}
+					}
+					for i := len(cps) - 1; i >= 0; i-- {
+						cp := cps[i]
+						l.pos, l.line, l.col = cp[0], cp[1], cp[2]
+						if l.match_w_s_alt0(idx + 1) { return true }
+					}
+					l.pos, l.line, l.col = s0p, s0l, s0c
+					return false
+				case 1:
+					return true
+				default:
+					return false
+			}
+		}
+
+		func (l *SimpleLexer) match_implicit_h_e_l_l_o() bool {
+			sp, sl, sc := l.pos, l.line, l.col
+			if l.lit("hello") {
+				return true
+			}
+			l.pos, l.line, l.col = sp, sl, sc
+			return false
+		}
+
+		func (l *SimpleLexer) tryMatchModeDEFAULT_MODE() (SimpleLexStep, SimpleToken) {
+			sp, sl, sc := l.pos, l.line, l.col
+			bestEnd := -1
+			bestIdx := -1
+			var bl, bc int
+
+			l.pos, l.line, l.col = sp, sl, sc
+			if l.match_i_d() {
+				if l.pos > sp && l.pos > bestEnd {
+					bestEnd = l.pos
+					bestIdx = 0
+					bl = l.line
+					bc = l.col
+				}
+			}
+			l.pos, l.line, l.col = sp, sl, sc
+			if l.match_w_s() {
+				if l.pos > sp && l.pos > bestEnd {
+					bestEnd = l.pos
+					bestIdx = 1
+					bl = l.line
+					bc = l.col
+				}
+			}
+			l.pos, l.line, l.col = sp, sl, sc
+			if l.match_implicit_h_e_l_l_o() {
+				if l.pos > sp && l.pos > bestEnd {
+					bestEnd = l.pos
+					bestIdx = 2
+					bl = l.line
+					bc = l.col
+				}
+			}
+
+			if bestIdx < 0 {
+				l.pos, l.line, l.col = sp, sl, sc
+				return SimpleLexStepNoMatch, SimpleToken{}
+			}
+			l.pos, l.line, l.col = bestEnd, bl, bc
+			switch bestIdx {
+				case 0:
+					text := string(l.input[sp:bestEnd])
+					return SimpleLexStepToken, SimpleToken{Kind: TokenID, Text: text, Line: sl, Col: sc}
+				case 1:
+					return SimpleLexStepSkip, SimpleToken{}
+				case 2:
+					text := string(l.input[sp:bestEnd])
+					return SimpleLexStepToken, SimpleToken{Kind: TokenHELLO, Text: text, Line: sl, Col: sc}
+			}
+			return SimpleLexStepNoMatch, SimpleToken{}
+		}
+
+		type SimpleNode struct {
+			Kind     string
+			Children []*SimpleNode
+			Token    *SimpleToken
+		}
+
+		func NewSimpleNode(kind string) *SimpleNode {
+			return &SimpleNode{Kind: kind, Children: []*SimpleNode{}}
+		}
+
+		func NewTokenNode(tok SimpleToken) *SimpleNode {
+			return &SimpleNode{Kind: "Token", Token: &tok, Children: []*SimpleNode{}}
+		}
+
+		func (n *SimpleNode) AddChild(child *SimpleNode) {
+			n.Children = append(n.Children, child)
+		}
+
+		type SimpleParser struct {
+			tokens []SimpleToken
+			pos    int
+		}
+
+		func NewSimpleParser(tokens []SimpleToken) *SimpleParser {
+			return &SimpleParser{tokens: tokens, pos: 0}
+		}
+
+		func (p *SimpleParser) Parse() (*SimpleNode, error) {
+			return p.parseStart()
+		}
+
+		func (p *SimpleParser) current() SimpleToken {
+			if p.pos < len(p.tokens) { return p.tokens[p.pos] }
+			return p.tokens[len(p.tokens)-1]
+		}
+
+		func (p *SimpleParser) matchToken(kind SimpleTokenKind) (SimpleToken, bool) {
+			if p.current().Kind == kind {
+				tok := p.tokens[p.pos]
+				p.pos++
+				return tok, true
+			}
+			return SimpleToken{}, false
+		}
+
+		func (p *SimpleParser) expect(kind SimpleTokenKind) (SimpleToken, error) {
+			if tok, ok := p.matchToken(kind); ok {
+				return tok, nil
+			}
+			cur := p.current()
+			return SimpleToken{}, fmt.Errorf("unexpected token %v ('%s') at line %d col %d", cur.Kind, cur.Text, cur.Line, cur.Col)
+		}
+
+		func (p *SimpleParser) parseStart() (*SimpleNode, error) {
+			node := NewSimpleNode("start")
+			if tok, err := p.expect(TokenHELLO); err != nil { return nil, err } else { node.AddChild(NewTokenNode(tok)) }
+			if tok, err := p.expect(TokenID); err != nil { return nil, err } else { node.AddChild(NewTokenNode(tok)) }
+			return node, nil
+		}
+
+		type SimpleLexError struct {
+			Msg  string
+			Line int
+			Col  int
+		}
+
+		func (e SimpleLexError) Error() string {
+			return fmt.Sprintf("%s at line %d col %d", e.Msg, e.Line, e.Col)
+		}
+
+		type SimpleParseError struct {
+			Msg  string
+			Line int
+			Col  int
+		}
+
+		func (e SimpleParseError) Error() string {
+			return fmt.Sprintf("%s at line %d col %d", e.Msg, e.Line, e.Col)
+		}
+
+		func charInRanges(c rune) bool {
+			// Implement based on grammar charset ranges
+			return false
+		}

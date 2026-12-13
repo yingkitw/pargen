@@ -70,11 +70,17 @@ impl Grammar {
     }
 
     /// Return the lexer rules belonging to a given mode (`None` for
-    /// the default mode).
+    /// the default mode). Rules declared under an explicit
+    /// `mode DEFAULT_MODE;` section carry `Some("DEFAULT_MODE")` and
+    /// must be treated as default-mode rules too.
     pub fn lexer_rules_in_mode(&self, mode: Option<&str>) -> Vec<&Rule> {
+        let want = mode.unwrap_or(DEFAULT_MODE);
         self.rules
             .iter()
-            .filter(|r| r.is_lexer_rule() && r.mode.as_deref() == mode)
+            .filter(|r| {
+                r.is_lexer_rule()
+                    && r.mode.as_deref().unwrap_or(DEFAULT_MODE) == want
+            })
             .collect()
     }
 

@@ -34,10 +34,19 @@ public class SimpleParser {
     }
 
     public static class SimpleLexer {
+        private enum LexStep { NoMatch, Skip, Token }
+        private static final class LexResult {
+            final LexStep step;
+            final SimpleToken token;
+            LexResult(LexStep step, SimpleToken token) { this.step = step; this.token = token; }
+        }
+        private interface CharPred { boolean test(char c); }
         private final String input;
         private int pos;
         private int line;
         private int col;
+        private String mode = "DEFAULT_MODE";
+        private final List<String> modeStack = new ArrayList<>();
 
         public SimpleLexer(String input) {
             this.input = input;
@@ -49,17 +58,14 @@ public class SimpleParser {
         public List<SimpleToken> tokenize() {
             List<SimpleToken> tokens = new ArrayList<>();
             while (pos < input.length()) {
-                char c = input.charAt(pos);
-                if (Character.isWhitespace(c)) { advance(); continue; }
-                SimpleToken iD = tryMatchID();
-                if (iD != null) {
-                    tokens.add(iD); continue;
+                LexResult r = new LexResult(LexStep.NoMatch, null);
+                switch (mode) {
+                    case "DEFAULT_MODE": r = tryMatchModeDEFAULT_MODE(); break;
                 }
-                SimpleToken hELLO = tryMatchHELLO();
-                if (hELLO != null) {
-                    tokens.add(hELLO); continue;
+                if (r.step == LexStep.Token) { tokens.add(r.token); }
+                else if (r.step == LexStep.NoMatch) {
+                    throw new RuntimeException(String.format("Unexpected character '%%c' at line %%d col %%d", input.charAt(pos), line, col));
                 }
-                throw new RuntimeException(String.format("Unexpected character '%%c' at line %%d col %%d", c, line, col));
             }
 
             tokens.add(new SimpleToken(SimpleTokenKind.EOF, "", line, col));
@@ -79,45 +85,198 @@ public class SimpleParser {
             return p < input.length() ? input.charAt(p) : '\0';
         }
 
-        private SimpleToken tryMatchID() {
-            int savedPos = pos;
-            int savedLine = line;
-            int savedCol = col;
-            int start = pos;
-            while (pos < input.length() && csMatchID0(input.charAt(pos))) { advance(); }
-            if (pos == start) { pos = savedPos; return null; }
-            String text = input.substring(start, pos);
-
-            return new SimpleToken(SimpleTokenKind.ID, text, savedLine, savedCol);
-        }
-
-        private boolean csMatchID0(char c) { return ('a' <= c && c <= 'z'); }
-
-        private SimpleToken tryMatchWS() {
-            int savedPos = pos;
-            int savedLine = line;
-            int savedCol = col;
-            int start = pos;
-            while (pos < input.length() && csMatchWS0(input.charAt(pos))) { advance(); }
-            if (pos == start) { pos = savedPos; return null; }
-            String text = input.substring(start, pos);
-
-            return null; // skip
-        }
-
-        private boolean csMatchWS0(char c) { return c == ' ' || c == '\t' || c == '\n'; }
-
-        private SimpleToken tryMatchHELLO() {
-            int savedPos = pos;
-            int savedLine = line;
-            int savedCol = col;
-            String target = "hello";
-            for (int i = 0; i < target.length(); i++) {
-                if (peek(i) != target.charAt(i)) { pos = savedPos; return null; }
+        private boolean lit(String s) {
+            if (pos + s.length() > input.length()) { return false; }
+            for (int i = 0; i < s.length(); i++) {
+                if (input.charAt(pos + i) != s.charAt(i)) { return false; }
             }
-            String text = input.substring(savedPos, savedPos + target.length());
-            for (int i = 0; i < target.length(); i++) { advance(); }
-            return new SimpleToken(SimpleTokenKind.HELLO, text, savedLine, savedCol);
+            for (int i = 0; i < s.length(); i++) { advance(); }
+            return true;
+        }
+
+        private boolean class1(CharPred f) {
+            if (pos < input.length()) {
+                char c = input.charAt(pos);
+                if (f.test(c)) { advance(); return true; }
+            }
+            return false;
+        }
+
+        private boolean match_blk_0() {
+            int sp = pos, sl = line, sc = col;
+            int best = -1, bl = 0, bc = 0;
+
+            pos = sp; line = sl; col = sc;
+            if (match_blk_0_alt0(0)) {
+                if (pos > best) { best = pos; bl = line; bc = col; }
+            }
+
+            if (best < 0) { pos = sp; line = sl; col = sc; return false; }
+            pos = best; line = bl; col = bc;
+            return true;
+        }
+
+        private boolean match_blk_0_alt0(int idx) {
+            if (idx == 0) {
+                if (!class1(c -> ('a' <= c && c <= 'z'))) { return false; }
+                return match_blk_0_alt0(idx + 1);
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        private boolean match_blk_1() {
+            int sp = pos, sl = line, sc = col;
+            int best = -1, bl = 0, bc = 0;
+
+            pos = sp; line = sl; col = sc;
+            if (match_blk_1_alt0(0)) {
+                if (pos > best) { best = pos; bl = line; bc = col; }
+            }
+
+            if (best < 0) { pos = sp; line = sl; col = sc; return false; }
+            pos = best; line = bl; col = bc;
+            return true;
+        }
+
+        private boolean match_blk_1_alt0(int idx) {
+            if (idx == 0) {
+                if (!class1(c -> c == ' ' || c == '\t' || c == '\n')) { return false; }
+                return match_blk_1_alt0(idx + 1);
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        private boolean match_i_d() {
+            int sp = pos, sl = line, sc = col;
+            int best = -1, bl = 0, bc = 0;
+
+            pos = sp; line = sl; col = sc;
+            if (match_i_d_alt0(0)) {
+                if (pos > best) { best = pos; bl = line; bc = col; }
+            }
+
+            if (best < 0) { pos = sp; line = sl; col = sc; return false; }
+            pos = best; line = bl; col = bc;
+            return true;
+        }
+
+        private boolean match_i_d_alt0(int idx) {
+            if (idx == 0) {
+                int[] s0 = { pos, line, col };
+                if (!(match_blk_0() && pos > s0[0])) {
+                    pos = s0[0]; line = s0[1]; col = s0[2];
+                    return false;
+                }
+                List<int[]> cps = new ArrayList<>();
+                cps.add(new int[] { pos, line, col });
+                while (true) {
+                    int[] b = { pos, line, col };
+                    if (!(match_blk_0() && pos > b[0])) { break; }
+                    cps.add(new int[] { pos, line, col });
+                }
+                for (int i = cps.size() - 1; i >= 0; i--) {
+                    int[] cp = cps.get(i);
+                    pos = cp[0]; line = cp[1]; col = cp[2];
+                    if (match_i_d_alt0(idx + 1)) { return true; }
+                }
+                pos = s0[0]; line = s0[1]; col = s0[2];
+                return false;
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        private boolean match_w_s() {
+            int sp = pos, sl = line, sc = col;
+            int best = -1, bl = 0, bc = 0;
+
+            pos = sp; line = sl; col = sc;
+            if (match_w_s_alt0(0)) {
+                if (pos > best) { best = pos; bl = line; bc = col; }
+            }
+
+            if (best < 0) { pos = sp; line = sl; col = sc; return false; }
+            pos = best; line = bl; col = bc;
+            return true;
+        }
+
+        private boolean match_w_s_alt0(int idx) {
+            if (idx == 0) {
+                int[] s0 = { pos, line, col };
+                if (!(match_blk_1() && pos > s0[0])) {
+                    pos = s0[0]; line = s0[1]; col = s0[2];
+                    return false;
+                }
+                List<int[]> cps = new ArrayList<>();
+                cps.add(new int[] { pos, line, col });
+                while (true) {
+                    int[] b = { pos, line, col };
+                    if (!(match_blk_1() && pos > b[0])) { break; }
+                    cps.add(new int[] { pos, line, col });
+                }
+                for (int i = cps.size() - 1; i >= 0; i--) {
+                    int[] cp = cps.get(i);
+                    pos = cp[0]; line = cp[1]; col = cp[2];
+                    if (match_w_s_alt0(idx + 1)) { return true; }
+                }
+                pos = s0[0]; line = s0[1]; col = s0[2];
+                return false;
+            }
+            if (idx == 1) { return true; }
+            return false;
+        }
+
+        private boolean match_implicit_h_e_l_l_o() {
+            int sp = pos, sl = line, sc = col;
+            if (lit("hello")) { return true; }
+            pos = sp; line = sl; col = sc;
+            return false;
+        }
+
+        private LexResult tryMatchModeDEFAULT_MODE() {
+            int sp = pos, sl = line, sc = col;
+            int bestEnd = -1, bestIdx = -1, bl = 0, bc = 0;
+
+            pos = sp; line = sl; col = sc;
+            if (match_i_d()) {
+                if (pos > sp && pos > bestEnd) {
+                    bestEnd = pos; bestIdx = 0; bl = line; bc = col;
+                }
+            }
+            pos = sp; line = sl; col = sc;
+            if (match_w_s()) {
+                if (pos > sp && pos > bestEnd) {
+                    bestEnd = pos; bestIdx = 1; bl = line; bc = col;
+                }
+            }
+            pos = sp; line = sl; col = sc;
+            if (match_implicit_h_e_l_l_o()) {
+                if (pos > sp && pos > bestEnd) {
+                    bestEnd = pos; bestIdx = 2; bl = line; bc = col;
+                }
+            }
+
+            if (bestIdx < 0) {
+                pos = sp; line = sl; col = sc;
+                return new LexResult(LexStep.NoMatch, null);
+            }
+            pos = bestEnd; line = bl; col = bc;
+            switch (bestIdx) {
+                case 0: {
+                    String text = input.substring(sp, bestEnd);
+                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.ID, text, sl, sc));
+                }
+                case 1: {
+                    return new LexResult(LexStep.Skip, null);
+                }
+                case 2: {
+                    String text = input.substring(sp, bestEnd);
+                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.HELLO, text, sl, sc));
+                }
+            }
+            return new LexResult(LexStep.NoMatch, null);
         }
 
     }

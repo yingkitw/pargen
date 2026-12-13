@@ -282,6 +282,44 @@ WS: [ \t\n]+ -> skip;
 }
 
 #[test]
+fn test_go_codegen_lexer_engine_structure() {
+    let source = r#"grammar Lex;
+start: STRING+;
+STRING: '"' (ESC | SAFE)* '"';
+fragment ESC: '\\' .;
+fragment SAFE: ~["\\\r\n];
+NUMBER: [0-9]+ ('.' [0-9]+)?;
+ID: [a-zA-Z_] [a-zA-Z0-9_]*;
+WS: [ \t\n]+ -> skip;
+"#;
+    let grammar = parse_grammar_source(source).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "go", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.go")).unwrap();
+
+    // Matcher fns: one dispatcher + per-alternative sequence fns.
+    assert!(content.contains("func (l *LexLexer) match_s_t_r_i_n_g() bool"), "expected rule dispatcher");
+    assert!(content.contains("func (l *LexLexer) match_s_t_r_i_n_g_alt0(idx int) bool"), "expected alt seq fn");
+    assert!(content.contains("func (l *LexLexer) match_blk_"), "expected block matchers for (ESC|SAFE)*");
+    assert!(content.contains("func (l *LexLexer) match_e_s_c() bool"), "expected fragment matcher");
+    // Helpers.
+    assert!(content.contains("func (l *LexLexer) lit(s string) bool"), "expected lit helper");
+    assert!(content.contains("func (l *LexLexer) class1(f func(rune) bool) bool"), "expected class1 helper");
+    // Greedy quantifier with checkpoint backtracking.
+    assert!(content.contains("cps := [][3]int"), "expected checkpoint slice");
+    // Longest-match dispatch returning LexStep.
+    assert!(content.contains("type LexLexStep int"), "expected LexStep type");
+    assert!(content.contains("func (l *LexLexer) tryMatchModeDEFAULT_MODE() (LexLexStep, LexToken)"), "expected dispatch fn");
+    assert!(content.contains("bestEnd = l.pos"), "expected longest-match tracking");
+    assert!(content.contains("return LexLexStepSkip, LexToken{}"), "expected skip step");
+    // Mode stack for pushMode/popMode.
+    assert!(content.contains("modeStack []LexLexerMode"), "expected mode stack field");
+    // No unconditional whitespace skipping — skip rules do the work
+    // (the old Tokenize loop used `continue` after advancing whitespace).
+    assert!(!content.contains("continue"), "implicit whitespace skip must be gone");
+}
+
+#[test]
 fn test_rust_codegen_charset_space_is_member() {
     // Regression: `[ \t]` must include the space — the old charset
     // parser skipped leading whitespace and dropped it.
@@ -540,4 +578,109 @@ fn test_trial_dispatch_cpp() {
     assert!(src.contains("parseQAlt0"), "missing alt0 attempt fn");
     assert!(src.contains("parseQAlt1"), "missing alt1 attempt fn");
     assert!(src.contains("blk0"), "missing block matcher");
+}
+
+const LEX_ENGINE_GRAMMAR: &str = r#"grammar Lex;
+start: STRING+;
+STRING: '"' (ESC | SAFE)* '"';
+fragment ESC: '\\' .;
+fragment SAFE: ~["\\\r\n];
+NUMBER: [0-9]+ ('.' [0-9]+)?;
+ID: [a-zA-Z_] [a-zA-Z0-9_]*;
+WS: [ \t\n]+ -> skip;
+"#;
+
+#[test]
+fn test_typescript_codegen_lexer_engine_structure() {
+    let grammar = parse_grammar_source(LEX_ENGINE_GRAMMAR).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "typescript", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.ts")).unwrap();
+
+    assert!(content.contains("private match_s_t_r_i_n_g(): boolean"), "expected rule dispatcher");
+    assert!(content.contains("private match_s_t_r_i_n_g_alt0(idx: number): boolean"), "expected alt seq fn");
+    assert!(content.contains("private match_blk_"), "expected block matchers");
+    assert!(content.contains("private match_e_s_c(): boolean"), "expected fragment matcher");
+    assert!(content.contains("private lit(s: string): boolean"), "expected lit helper");
+    assert!(content.contains("private class1(f: (c: string) => boolean): boolean"), "expected class1 helper");
+    assert!(content.contains("const cps: number[][]"), "expected checkpoint list");
+    assert!(content.contains("type LexLexStep ="), "expected LexStep union");
+    assert!(content.contains("private tryMatchModeDEFAULT_MODE()"), "expected dispatch fn");
+    assert!(content.contains("private modeStack:"), "expected mode stack");
+}
+
+#[test]
+fn test_python_codegen_lexer_engine_structure() {
+    let grammar = parse_grammar_source(LEX_ENGINE_GRAMMAR).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "python", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.py")).unwrap();
+
+    assert!(content.contains("def _match_s_t_r_i_n_g(self) -> bool:"), "expected rule dispatcher");
+    assert!(content.contains("def _match_s_t_r_i_n_g_alt0(self, idx: int) -> bool:"), "expected alt seq fn");
+    assert!(content.contains("def _match_blk_"), "expected block matchers");
+    assert!(content.contains("def _match_e_s_c(self) -> bool:"), "expected fragment matcher");
+    assert!(content.contains("def _lit(self, s: str) -> bool:"), "expected lit helper");
+    assert!(content.contains("def _class1(self, f) -> bool:"), "expected class1 helper");
+    assert!(content.contains("cps = [(self.pos, self.line, self.col)]"), "expected checkpoint list");
+    assert!(content.contains("class _LExStep"), "expected step enum");
+    assert!(content.contains("def _try_match_mode_default_mode(self)"), "expected dispatch fn");
+    assert!(content.contains("self.mode_stack"), "expected mode stack");
+}
+
+#[test]
+fn test_java_codegen_lexer_engine_structure() {
+    let grammar = parse_grammar_source(LEX_ENGINE_GRAMMAR).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "java", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.java")).unwrap();
+
+    assert!(content.contains("private boolean match_s_t_r_i_n_g()"), "expected rule dispatcher");
+    assert!(content.contains("private boolean match_s_t_r_i_n_g_alt0(int idx)"), "expected alt seq fn");
+    assert!(content.contains("private boolean match_blk_"), "expected block matchers");
+    assert!(content.contains("private boolean match_e_s_c()"), "expected fragment matcher");
+    assert!(content.contains("private boolean lit(String s)"), "expected lit helper");
+    assert!(content.contains("private boolean class1(CharPred f)"), "expected class1 helper");
+    assert!(content.contains("List<int[]> cps = new ArrayList<>()"), "expected checkpoint list");
+    assert!(content.contains("private enum LexStep"), "expected step enum");
+    assert!(content.contains("private LexResult tryMatchModeDEFAULT_MODE()"), "expected dispatch fn");
+    assert!(content.contains("private final List<String> modeStack"), "expected mode stack");
+}
+
+#[test]
+fn test_cpp_codegen_lexer_engine_structure() {
+    let grammar = parse_grammar_source(LEX_ENGINE_GRAMMAR).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "cpp", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.hpp")).unwrap();
+
+    assert!(content.contains("bool match_s_t_r_i_n_g()"), "expected rule dispatcher");
+    assert!(content.contains("bool match_s_t_r_i_n_g_alt0(size_t idx)"), "expected alt seq fn");
+    assert!(content.contains("bool match_blk_"), "expected block matchers");
+    assert!(content.contains("bool match_e_s_c()"), "expected fragment matcher");
+    assert!(content.contains("bool lit(const std::string& s)"), "expected lit helper");
+    assert!(content.contains("bool class1(F f)"), "expected class1 helper");
+    assert!(content.contains("std::vector<Pos> cps"), "expected checkpoint vector");
+    assert!(content.contains("enum class LexStep"), "expected step enum");
+    assert!(content.contains("LexResult tryMatchModeDEFAULT_MODE()"), "expected dispatch fn");
+    assert!(content.contains("std::vector<std::string> modeStack_"), "expected mode stack");
+}
+
+#[test]
+fn test_c_codegen_lexer_engine_structure() {
+    let grammar = parse_grammar_source(LEX_ENGINE_GRAMMAR).unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "c", temp_dir.path().to_str().unwrap()).unwrap();
+    let content = std::fs::read_to_string(temp_dir.path().join("lex_parser.h")).unwrap();
+
+    assert!(content.contains("static int match_s_t_r_i_n_g(LexLexer* l)"), "expected rule dispatcher");
+    assert!(content.contains("static int match_s_t_r_i_n_g_alt0(LexLexer* l, int idx)"), "expected alt seq fn");
+    assert!(content.contains("static int match_blk_"), "expected block matchers");
+    assert!(content.contains("static int match_e_s_c(LexLexer* l)"), "expected fragment matcher");
+    assert!(content.contains("static int lex_lit(LexLexer* l, const char* s)"), "expected lit helper");
+    assert!(content.contains("static int lex_class1(LexLexer* l, int (*pred)(char))"), "expected class1 helper");
+    assert!(content.contains("int (*cps)[3] = malloc"), "expected checkpoint array");
+    assert!(content.contains("} XLexResult;"), "expected result struct");
+    assert!(content.contains("static void tryMatchModeDEFAULT_MODE(LexLexer* l, XLexResult* out)"), "expected dispatch fn");
+    assert!(content.contains("const char* mode_stack[64]"), "expected mode stack");
 }

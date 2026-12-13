@@ -1,6 +1,6 @@
 [package]
 name = "pargen"
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 description = "A parser generator using ANTLR grammar syntax, outputting to Rust, Go, TypeScript, Python, Java, C, C++, and Tree-sitter"
 license = "Apache-2.0"
@@ -9,6 +9,7 @@ homepage = "https://github.com/yingkitw/pargen"
 documentation = "https://docs.rs/pargen"
 keywords = ["parser", "grammar", "antlr", "code-generation"]
 categories = ["development-tools::build-utils", "parsing"]
+authors = ["Ying Kit WONG"]
 
 [[bin]]
 name = "pargen"

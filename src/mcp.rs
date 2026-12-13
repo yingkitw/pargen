@@ -7,7 +7,7 @@ use crate::analysis::ProcessedGrammar;
 use rmcp::{
     ErrorData as McpError,
     handler::server::{tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, Content},
+    model::{CallToolResult, ContentBlock},
     tool, tool_handler, tool_router,
 };
 use schemars::JsonSchema;
@@ -99,14 +99,14 @@ impl PargenServer {
                         "options": grammar.options,
                     }
                 });
-                Ok(CallToolResult::success(vec![Content::json(result)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
             }
             Err(e) => {
                 let result = serde_json::json!({
                     "success": false,
                     "error": format!("{}", e)
                 });
-                Ok(CallToolResult::success(vec![Content::json(result)?]))
+                Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
             }
         }
     }
@@ -153,7 +153,7 @@ impl PargenServer {
             "has_warnings": has_warnings,
             "diagnostics": diagnostics_json,
         });
-        Ok(CallToolResult::success(vec![Content::json(result)?]))
+        Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
     }
 
     /// Generate parser code from a grammar specification
@@ -183,7 +183,7 @@ impl PargenServer {
             "target_language": params.0.target_language
         });
 
-        Ok(CallToolResult::success(vec![Content::json(result)?]))
+        Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
     }
 
     /// Get detailed information about a parsed grammar
@@ -236,7 +236,7 @@ impl PargenServer {
             "channels_count": channels.len(),
         });
 
-        Ok(CallToolResult::success(vec![Content::json(result)?]))
+        Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
     }
 
     /// List all supported target languages for code generation
@@ -260,7 +260,7 @@ impl PargenServer {
             "languages": languages
         });
 
-        Ok(CallToolResult::success(vec![Content::json(result)?]))
+        Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
     }
 }
 

@@ -21,29 +21,28 @@ class SimpleToken:
     line: int = 0
     col: int = 0
 
+class _LExStep(Enum):
+    NoMatch = auto()
+    Skip = auto()
+    Token = auto()
+
 class SimpleLexer:
     def __init__(self, input: str):
         self.input = input
         self.pos = 0
         self.line = 1
         self.col = 1
+        self.mode = 'DEFAULT_MODE'
+        self.mode_stack: list = []
 
     def tokenize(self) -> List[SimpleToken]:
         tokens: List[SimpleToken] = []
         while self.pos < len(self.input):
-            c = self.input[self.pos]
-            if c in ' \t\n\r':
-                self._advance()
-                continue
-            tok = self._try_match_i_d()
-            if tok is not None:
+            if self.mode == 'DEFAULT_MODE': step, tok = self._try_match_mode_default_mode()
+            if step == _LExStep.Token:
                 tokens.append(tok)
-                continue
-            tok = self._try_match_h_e_l_l_o()
-            if tok is not None:
-                tokens.append(tok)
-                continue
-            raise ValueError(f'Unexpected character {self.input[self.pos]!r} at line {self.line} col {self.col}')
+            elif step == _LExStep.NoMatch:
+                raise ValueError(f'Unexpected character {self.input[self.pos]!r} at line {self.line} col {self.col}')
 
         tokens.append(SimpleToken(kind=SimpleTokenKind.Eof, line=self.line, col=self.col))
         return tokens
@@ -62,42 +61,199 @@ class SimpleLexer:
         if pos < len(self.input): return self.input[pos]
         return None
 
-    def _try_match_i_d(self) -> Optional[SimpleToken]:
-        saved_pos = self.pos
-        saved_line = self.line
-        saved_col = self.col
-        start = self.pos
-        while self.pos < len(self.input) and self._char_in_range(self.input[self.pos]):
+    def _lit(self, s: str) -> bool:
+        if self.pos + len(s) > len(self.input): return False
+        for i, c in enumerate(s):
+            if self.input[self.pos + i] != c: return False
+        for _ in s: self._advance()
+        return True
+
+    def _class1(self, f) -> bool:
+        c = self._peek()
+        if c is not None and f(c):
             self._advance()
-        if self.pos == start: return None
-        text = self.input[start:self.pos]
+            return True
+        return False
 
-        return SimpleToken(kind=SimpleTokenKind.ID, text=text, line=saved_line, col=saved_col)
+    def _match_blk_0(self) -> bool:
+        sp, sl, sc = self.pos, self.line, self.col
+        best = -1
+        bl = bc = 0
 
-    def _try_match_w_s(self) -> Optional[SimpleToken]:
-        saved_pos = self.pos
-        saved_line = self.line
-        saved_col = self.col
-        start = self.pos
-        while self.pos < len(self.input) and self._char_in_range(self.input[self.pos]):
-            self._advance()
-        if self.pos == start: return None
-        text = self.input[start:self.pos]
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_blk_0_alt0(0):
+            if self.pos > best:
+                best = self.pos
+                bl = self.line
+                bc = self.col
 
-        return None  # skip
+        if best < 0:
+            self.pos, self.line, self.col = sp, sl, sc
+            return False
+        self.pos, self.line, self.col = best, bl, bc
+        return True
 
-    def _try_match_h_e_l_l_o(self) -> Optional[SimpleToken]:
-        saved_pos = self.pos
-        saved_line = self.line
-        saved_col = self.col
-        target = "hello"
-        for i, c in enumerate(target):
-            if self._peek(i) != c:
-                self.pos = saved_pos
-                return None
-        text = self.input[saved_pos:saved_pos + len(target)]
-        for _ in target: self._advance()
-        return SimpleToken(kind=SimpleTokenKind.HELLO, text=text, line=saved_line, col=saved_col)
+    def _match_blk_0_alt0(self, idx: int) -> bool:
+        if idx == 0:
+            if not self._class1(lambda c: 'a' <= c <= 'z'): return False
+            return self._match_blk_0_alt0(idx + 1);
+        if idx == 1:
+            return True
+        return False
+
+    def _match_blk_1(self) -> bool:
+        sp, sl, sc = self.pos, self.line, self.col
+        best = -1
+        bl = bc = 0
+
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_blk_1_alt0(0):
+            if self.pos > best:
+                best = self.pos
+                bl = self.line
+                bc = self.col
+
+        if best < 0:
+            self.pos, self.line, self.col = sp, sl, sc
+            return False
+        self.pos, self.line, self.col = best, bl, bc
+        return True
+
+    def _match_blk_1_alt0(self, idx: int) -> bool:
+        if idx == 0:
+            if not self._class1(lambda c: c == ' ' or c == '\t' or c == '\n'): return False
+            return self._match_blk_1_alt0(idx + 1);
+        if idx == 1:
+            return True
+        return False
+
+    def _match_i_d(self) -> bool:
+        sp, sl, sc = self.pos, self.line, self.col
+        best = -1
+        bl = bc = 0
+
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_i_d_alt0(0):
+            if self.pos > best:
+                best = self.pos
+                bl = self.line
+                bc = self.col
+
+        if best < 0:
+            self.pos, self.line, self.col = sp, sl, sc
+            return False
+        self.pos, self.line, self.col = best, bl, bc
+        return True
+
+    def _match_i_d_alt0(self, idx: int) -> bool:
+        if idx == 0:
+            s0 = (self.pos, self.line, self.col)
+            if not (self._match_blk_0() and self.pos > s0[0]):
+                self.pos, self.line, self.col = s0
+                return False
+            cps = [(self.pos, self.line, self.col)]
+            while True:
+                b = (self.pos, self.line, self.col)
+                if self._match_blk_0() and self.pos > b[0]:
+                    cps.append((self.pos, self.line, self.col))
+                else:
+                    break
+            for cp in reversed(cps):
+                self.pos, self.line, self.col = cp
+                if self._match_i_d_alt0(idx + 1): return True
+            self.pos, self.line, self.col = s0
+            return False
+        if idx == 1:
+            return True
+        return False
+
+    def _match_w_s(self) -> bool:
+        sp, sl, sc = self.pos, self.line, self.col
+        best = -1
+        bl = bc = 0
+
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_w_s_alt0(0):
+            if self.pos > best:
+                best = self.pos
+                bl = self.line
+                bc = self.col
+
+        if best < 0:
+            self.pos, self.line, self.col = sp, sl, sc
+            return False
+        self.pos, self.line, self.col = best, bl, bc
+        return True
+
+    def _match_w_s_alt0(self, idx: int) -> bool:
+        if idx == 0:
+            s0 = (self.pos, self.line, self.col)
+            if not (self._match_blk_1() and self.pos > s0[0]):
+                self.pos, self.line, self.col = s0
+                return False
+            cps = [(self.pos, self.line, self.col)]
+            while True:
+                b = (self.pos, self.line, self.col)
+                if self._match_blk_1() and self.pos > b[0]:
+                    cps.append((self.pos, self.line, self.col))
+                else:
+                    break
+            for cp in reversed(cps):
+                self.pos, self.line, self.col = cp
+                if self._match_w_s_alt0(idx + 1): return True
+            self.pos, self.line, self.col = s0
+            return False
+        if idx == 1:
+            return True
+        return False
+
+    def _match_implicit_h_e_l_l_o(self) -> bool:
+        sp, sl, sc = self.pos, self.line, self.col
+        if self._lit("hello"): return True
+        self.pos, self.line, self.col = sp, sl, sc
+        return False
+
+    def _try_match_mode_default_mode(self):
+        sp, sl, sc = self.pos, self.line, self.col
+        best_end = -1
+        best_idx = -1
+        bl = bc = 0
+
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_i_d():
+            if self.pos > sp and self.pos > best_end:
+                best_end = self.pos
+                best_idx = 0
+                bl = self.line
+                bc = self.col
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_w_s():
+            if self.pos > sp and self.pos > best_end:
+                best_end = self.pos
+                best_idx = 1
+                bl = self.line
+                bc = self.col
+        self.pos, self.line, self.col = sp, sl, sc
+        if self._match_implicit_h_e_l_l_o():
+            if self.pos > sp and self.pos > best_end:
+                best_end = self.pos
+                best_idx = 2
+                bl = self.line
+                bc = self.col
+
+        if best_idx < 0:
+            self.pos, self.line, self.col = sp, sl, sc
+            return _LExStep.NoMatch, None
+        self.pos, self.line, self.col = best_end, bl, bc
+        if best_idx == 0:
+            text = self.input[sp:best_end]
+            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.ID, text=text, line=sl, col=sc)
+        if best_idx == 1:
+            return _LExStep.Skip, None
+        if best_idx == 2:
+            text = self.input[sp:best_end]
+            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.HELLO, text=text, line=sl, col=sc)
+        return _LExStep.NoMatch, None  # unreachable
 
 
 @dataclass

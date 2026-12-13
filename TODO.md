@@ -85,8 +85,11 @@ strip = true
 ### [ ] 27. ANTLR compatibility Phase 3 — API-compatible output
 - ANTLR generates `Lexer`/`Parser` base-class APIs with `getTokenStream`, visitor contexts, error listeners, etc. Decide which surface pargen targets: drop-in `.g4` → ANTLR-runtime-compatible code is likely out of scope; a documented "pargen runtime API" per language is the realistic goal.
 
-### [ ] 28. Port lexer engine to non-Rust targets
-- Item 24 implemented the backtracking lexer engine for Rust only. Go/TypeScript/Python/Java/C/C++/Tree-sitter still emit single-element `try_match_*` stubs with consume-all fallback and first-match (not longest-match) dispatch. Port `match_<set>`/`match_<set>_alt<j>` + checkpoint backtracking + LexStep dispatch per target, or extract a shared matcher-spec IR to avoid 7x duplication.
+### [x] 28. Port lexer engine to non-Rust targets
+- **Done for all 7 imperative targets** (Tree-sitter uses its native regex DSL — N/A). Each target now emits the same engine shape as Rust: `match_<set>` longest-match alternative-set dispatchers, `match_<set>_alt<j>(idx)` recursive sequence matchers, quantifier checkpoint backtracking, `match_blk_<N>` block matchers, `match_implicit_<tok>` literal matchers, per-mode `tryMatchMode<MODE>` dispatch applying `skip`/`type`/`mode`/`pushMode`/`popMode` with a mode stack.
+- **Per-target idioms**: Go returns `(LexStep, Token)` pairs + `[]LexLexerMode` stack; TS uses a `LexStep` discriminated union + string-union modes; Python returns `(step, token)` tuples + `if idx == N` chains; Java uses a `LexResult` holder + `CharPred` interface + `List<int[]>` checkpoints; C++ uses `std::optional` + `enum class LexStep` + `std::vector<Pos>` checkpoints + template `class1`; C uses `XLexResult` out-struct + malloc'd `int(*)[3]` checkpoint array + `mode_stack[64]` (no exceptions).
+- **Shared helpers hoisted to `codegen/mod.rs`**: `collect_alt_blocks`, `resolve_lexer_ref`, and new `lexer_matcher(pg, name)` which disambiguates snake_case collisions (`Static_assert` vs `StaticAssert` in CLexer.g4 → `match_static_assert__<idx>`).
+- **Verified**: JSON.g4 tokenizes+parses real JSON on all 7 targets; Mode.g4 pushMode/popMode/skip verified on all 7; CLexer.g4 (real C lexer, ~200 rules) generates compiling/syntax-clean output for all 7 targets, and Go tokenizes real C input correctly. 218 tests.
 
 ### [x] 11. MCP Server Integration
 - Added `rmcp` + `tokio` + `schemars` dependencies
@@ -219,9 +222,10 @@ strip = true
 - [x] 23. ANTLR4 `.g4` front-end compatibility (Phase 1): real grammars-v4 corpus parses with 0 errors (was 578); lexer/parser accept char ranges, set complement, `\p{...}`, options/channels/tokens blocks, lexer commands, reluctant suffixes; codegen fixes for implicit-token naming/literals, `EOF` refs, `is_*_first` predicates, Go switch arms, mode dedup. 200 tests.
 - [x] 25. `tokenVocab`/`import` dependency resolution: `Grammar.imports` field, `resolve_grammar_deps` (recursive, cycle-safe, importer-wins dedup), wired into `generate` + `check`; `tokens {}` specs reach token enums; FIRST-set sentinels filtered from `is_*_first`. Real parser grammars (Java8/CPP14/Python3) now emit compiling Rust. 203 tests.
 - [x] 24. Generated-lexer engine (Rust target): backtracking sequence matchers, checkpoint-quantifier backtracking, longest-match + rule-order dispatch, fragment inlining, `~`/range/charset/`.` elements, implicit-literal candidates, real skip/type/mode commands with mode stack. Verified: JSON.g4 + Java8Lexer tokenize real input correctly; all 8 corpus grammars compile. 205 tests.
+- [x] 28. Lexer engine port (Go/TS/Python/Java/C++/C): same backtracking matcher architecture as Rust — longest-match alt-set dispatchers, recursive seq matchers, checkpoint-quantifier backtracking, blk matchers, implicit-literal matchers, per-mode dispatch with mode commands. Per-target idioms (pair-returns, discriminated unions, tuples, LexResult holders, XLexResult out-struct). `lexer_matcher` disambiguates snake_case collisions (found via CLexer.g4). Verified: JSON.g4 + Mode.g4 functional on all 7 targets; CLexer.g4 compile-clean all 7 + Go tokenizes real C. 218 tests.
 - [x] 26. Parser dispatch parity (all 7 imperative targets): `parse<R>Alt<j>` attempt fns + ordered-backtracking dispatcher with token-cursor save/restore and best-error reporting; `blk<N>` block matchers fix `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` alternative choice (was broken in every target); C uses `p->failed` flag instead of exceptions. Fixed latent compile bugs in Java/C/C++/C++ lexers+enum (`!= null`, `csMatch` preds, `NULLKw`, C forward decls + `char_in_range` ordering). Java8Parser compiles for Rust/C++/C; JSON.g4 parses real JSON. 212 tests.
 
-**Test Summary**: 212 tests passing
+**Test Summary**: 218 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
