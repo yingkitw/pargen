@@ -550,7 +550,7 @@ impl G4Parser {
 
     fn current(&self) -> &G4Token {
         self.tokens.get(self.pos).unwrap_or_else(|| {
-            self.tokens.last().unwrap()
+            self.tokens.last().expect("token stream always ends with EOF")
         })
     }
 

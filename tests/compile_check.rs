@@ -71,23 +71,16 @@ fn resolve_tool(tool: &str, marker: &str) -> Option<PathBuf> {
     None
 }
 
-/// Generate all targets into `dir`, returning (dir, generated file path).
-fn generate_all(dir: &Path) -> Vec<(String, PathBuf)> {
+/// Generate one target into `dir/lang/` and return the generated file.
+fn gen_one(dir: &Path, lang: &str) -> PathBuf {
+    let sub = dir.join(lang);
     let grammar = parse_grammar_source(GRAMMAR).unwrap();
-    let mut out = Vec::new();
-    for lang in [
-        "rust", "go", "typescript", "python", "java", "c", "cpp", "treesitter",
-    ] {
-        let sub = dir.join(lang);
-        generate(grammar.clone(), lang, sub.to_str().unwrap()).unwrap();
-        let file = std::fs::read_dir(&sub)
-            .unwrap()
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .find(|p| p.is_file())
-            .expect("generated file");
-        out.push((lang.to_string(), file));
-    }
-    out
+    generate(grammar, lang, sub.to_str().unwrap()).unwrap();
+    std::fs::read_dir(&sub)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.is_file())
+        .expect("generated file")
 }
 
 fn run(cmd: &mut Command) -> bool {
@@ -95,83 +88,111 @@ fn run(cmd: &mut Command) -> bool {
 }
 
 #[test]
-fn compile_check_all_targets() {
+fn compile_check_rust() {
+    if !tool_on_path("rustc") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
-    let files = generate_all(dir.path());
+    let f = gen_one(dir.path(), "rust");
+    let out = dir.path().join("ck.rlib");
+    assert!(
+        run(Command::new("rustc")
+            .args(["--edition", "2021", "--crate-type", "rlib"])
+            .arg(f)
+            .arg("-o")
+            .arg(&out)),
+        "rustc failed on generated Rust"
+    );
+}
 
-    // Rust: standalone crate-type compile.
-    if tool_on_path("rustc") {
-        let (_, f) = files.iter().find(|(l, _)| l == "rust").unwrap();
-        let out = dir.path().join("ck.rlib");
-        assert!(
-            run(Command::new("rustc")
-                .args(["--edition", "2021", "--crate-type", "rlib"])
-                .arg(f)
-                .arg("-o")
-                .arg(&out)),
-            "rustc failed on generated Rust"
-        );
+#[test]
+fn compile_check_go() {
+    if !tool_on_path("go") {
+        return;
     }
+    let dir = tempfile::tempdir().unwrap();
+    gen_one(dir.path(), "go");
+    std::fs::write(dir.path().join("go.mod"), "module ckcheck\n\ngo 1.21\n").unwrap();
+    assert!(run(Command::new("go").args(["build", "./..."]).current_dir(dir.path())));
+}
 
-    // Go: needs a module context; `go build ./...` covers the generated package.
-    if tool_on_path("go") {
-        std::fs::write(dir.path().join("go.mod"), "module ckcheck\n\ngo 1.21\n").unwrap();
-        assert!(run(Command::new("go").args(["build", "./..."]).current_dir(dir.path())));
-    }
+#[test]
+fn compile_check_typescript() {
+    // `resolve_tool` skips shadow binaries that fail `--version`
+    // (e.g. the cargo-bin `tsc` shim).
+    let Some(tsc) = resolve_tool("tsc", "Version") else {
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let f = gen_one(dir.path(), "typescript");
+    assert!(run(Command::new(tsc)
+        .args(["--noEmit", "--strict", "--skipLibCheck", "--target", "es2020"])
+        .arg(f)));
+}
 
-    // TypeScript: strict no-emit typecheck. `resolve_tool` skips shadow
-    // binaries that fail `--version` (e.g. the cargo-bin `tsc` shim).
-    if let Some(tsc) = resolve_tool("tsc", "Version") {
-        let (_, f) = files.iter().find(|(l, _)| l == "typescript").unwrap();
-        assert!(run(Command::new(tsc)
-            .args(["--noEmit", "--strict", "--skipLibCheck", "--target", "es2020"])
-            .arg(f)));
+#[test]
+fn compile_check_python() {
+    if !tool_on_path("python3") {
+        return;
     }
+    let dir = tempfile::tempdir().unwrap();
+    let f = gen_one(dir.path(), "python");
+    assert!(run(Command::new("python3").args(["-m", "py_compile"]).arg(f)));
+}
 
-    // Python: byte-compile.
-    if tool_on_path("python3") {
-        let (_, f) = files.iter().find(|(l, _)| l == "python").unwrap();
-        assert!(run(Command::new("python3").args(["-m", "py_compile"]).arg(f)));
+#[test]
+fn compile_check_java() {
+    if !tool_on_path("javac") {
+        return;
     }
+    let dir = tempfile::tempdir().unwrap();
+    let f = gen_one(dir.path(), "java");
+    let src = std::fs::read_to_string(&f).unwrap();
+    let class = src
+        .split("public class ")
+        .nth(1)
+        .and_then(|s| s.split_whitespace().next())
+        .expect("public class name");
+    let renamed = f.with_file_name(format!("{class}.java"));
+    std::fs::copy(&f, &renamed).unwrap();
+    let classes = dir.path().join("classes");
+    std::fs::create_dir(&classes).unwrap();
+    assert!(run(Command::new("javac")
+        .args(["-d"])
+        .arg(&classes)
+        .arg(&renamed)));
+}
 
-    // Java: public class name must match the file name — rename.
-    if tool_on_path("javac") {
-        let (_, f) = files.iter().find(|(l, _)| l == "java").unwrap();
-        let src = std::fs::read_to_string(f).unwrap();
-        let class = src
-            .split("public class ")
-            .nth(1)
-            .and_then(|s| s.split_whitespace().next())
-            .expect("public class name");
-        let renamed = f.with_file_name(format!("{class}.java"));
-        std::fs::copy(f, &renamed).unwrap();
-        let classes = dir.path().join("classes");
-        std::fs::create_dir(&classes).unwrap();
-        assert!(run(Command::new("javac")
-            .args(["-d"])
-            .arg(&classes)
-            .arg(&renamed)));
+#[test]
+fn compile_check_c() {
+    if !tool_on_path("gcc") {
+        return;
     }
+    let dir = tempfile::tempdir().unwrap();
+    let f = gen_one(dir.path(), "c");
+    assert!(run(Command::new("gcc")
+        .args(["-x", "c", "-std=c11", "-fsyntax-only", "-Wall"])
+        .arg(f)));
+}
 
-    // C: header-style output, force C mode.
-    if tool_on_path("gcc") {
-        let (_, f) = files.iter().find(|(l, _)| l == "c").unwrap();
-        assert!(run(Command::new("gcc")
-            .args(["-x", "c", "-std=c11", "-fsyntax-only", "-Wall"])
-            .arg(f)));
+#[test]
+fn compile_check_cpp() {
+    if !tool_on_path("g++") {
+        return;
     }
+    let dir = tempfile::tempdir().unwrap();
+    let f = gen_one(dir.path(), "cpp");
+    assert!(run(Command::new("g++")
+        .args(["-x", "c++", "-std=c++17", "-fsyntax-only", "-Wall"])
+        .arg(f)));
+}
 
-    // C++: header-style output, force C++ mode.
-    if tool_on_path("g++") {
-        let (_, f) = files.iter().find(|(l, _)| l == "cpp").unwrap();
-        assert!(run(Command::new("g++")
-            .args(["-x", "c++", "-std=c++17", "-fsyntax-only", "-Wall"])
-            .arg(f)));
+#[test]
+fn compile_check_treesitter() {
+    if !tool_on_path("node") {
+        return;
     }
-
-    // Tree-sitter: grammar.js syntax check via node.
-    if tool_on_path("node") {
-        let (_, f) = files.iter().find(|(l, _)| l == "treesitter").unwrap();
-        assert!(run(Command::new("node").args(["--check"]).arg(f)));
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let f = gen_one(dir.path(), "treesitter");
+    assert!(run(Command::new("node").args(["--check"]).arg(f)));
 }

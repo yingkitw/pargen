@@ -255,7 +255,7 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     }
 
     for rule in pg.lexer_rules() {
-        let m = lexer_matcher(pg, &rule.name).unwrap();
+        let m = lexer_matcher(pg, &rule.name).expect("lexer matcher must exist for emitted rule");
         let set = m.trim_start_matches("match_").to_string();
         gen_altset(w, pg, &set, &rule.alternatives, block_ids);
     }
@@ -555,7 +555,7 @@ fn rust_char_lit_char(c: char) -> String {
 /// dispatch after all explicit rules (ANTLR gives implicit tokens the
 /// lowest lexer priority).
 fn gen_implicit_matcher(w: &mut super::CodeWriter, pg: &ProcessedGrammar, tok_name: &str, lit: &str) {
-    let fn_name = lexer_matcher(pg, tok_name).unwrap();
+    let fn_name = lexer_matcher(pg, tok_name).expect("lexer matcher must exist for emitted rule");
     w.line(&format!("fn {}(&mut self) -> Option<usize> {{", fn_name));
     w.indent();
     w.line("let sp = self.pos;");
@@ -624,8 +624,8 @@ fn gen_mode_dispatch(
 
     for (idx, cand) in cands.iter().enumerate() {
         let matcher = match cand {
-            DispatchCand::Rule(r) => lexer_matcher(pg, &r.name).unwrap(),
-            DispatchCand::Lit(t) => lexer_matcher(pg, t).unwrap(),
+            DispatchCand::Rule(r) => lexer_matcher(pg, &r.name).expect("lexer matcher must exist for emitted rule"),
+            DispatchCand::Lit(t) => lexer_matcher(pg, t).expect("lexer matcher must exist for emitted rule"),
         };
         w.line("self.pos = sp; self.line = sl; self.col = sc;");
         w.line(&format!("if let Some(_len) = self.{}() {{", matcher));

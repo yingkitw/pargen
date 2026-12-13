@@ -272,7 +272,7 @@ fn run_parse_in(
     input: &str,
     format: &str,
 ) -> Result<ExitCode> {
-    pargen::generate(grammar_ast.clone(), "rust", work.to_str().unwrap())?;
+    pargen::generate(grammar_ast.clone(), "rust", work.to_str().expect("tempdir path is valid UTF-8"))?;
 
     let module = format!("{}_parser", grammar_ast.name.to_lowercase());
     let driver = match format {

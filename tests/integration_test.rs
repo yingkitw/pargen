@@ -810,3 +810,101 @@ WS: [ \t\r\n]+ -> skip;
     assert!(html.contains("class=\"el rule\">expr"));
     assert!(html.contains("class=\"q\">+")); // lexer `[0-9]+` → set chip + quantifier badge
 }
+
+/// The strict parser and the error-recovering parser are two parallel
+/// implementations of the same `.g4` grammar. On clean input they must
+/// produce identical ASTs with zero diagnostics — divergence means a
+/// syntax feature was patched into only one path.
+#[test]
+fn test_strict_recover_parity_on_clean_grammars() {
+    let cases: &[(&str, &str)] = &[
+        ("basic", r#"grammar Basic;
+s: expr ('+' expr)*;
+expr: NUMBER | ID | '(' expr ')';
+ID: [a-zA-Z_][a-zA-Z0-9_]*;
+NUMBER: [0-9]+ ('.' [0-9]+)?;
+WS: [ \t\r\n]+ -> skip;
+"#),
+        ("lexer_modes", r#"grammar Modes;
+s: 'a' S 'b';
+ID: [a-z]+;
+WS: [ ]+ -> skip;
+mode STR;
+S: [0-9]+ -> type(NUMBER);
+T: [x]+ -> mode(DEFAULT_MODE);
+"#),
+        ("channels", r#"grammar ChanG;
+s: ID COMMENT ID;
+ID: [a-z]+;
+COMMENT: '//' ~[\n]* -> channel(HIDDEN);
+WS: [ ]+ -> skip;
+channels { HIDDEN }
+"#),
+        ("options_tokens", r#"grammar Opts;
+options { caseSensitive = false; }
+tokens { COMMA, SEMI }
+s: expr (COMMA expr)* SEMI?;
+expr: NUMBER;
+NUMBER: [0-9]+;
+WS: [ ]+ -> skip;
+"#),
+        ("predicates_actions", r#"grammar PredG;
+s: expr { self.pos >= 0 }? ';' | NUM {true}? ';' ;
+expr: ID;
+NUM: [0-9]+;
+ID: [a-z]+;
+WS: [ ]+ -> skip;
+"#),
+        ("charsets_ranges", r#"grammar Sets;
+s: ~[\n;]* ';';
+HEX: '0x' [0-9a-fA-F]+;
+UNI: ~["];
+"#),
+        ("fragments_blocks", r#"grammar Frag;
+s: INT ('.' INT)*;
+fragment INT: [0-9]+;
+fragment DIGIT: [0-9];
+STR: '"' (ESC | ~["\\])* '"';
+fragment ESC: '\\' .;
+WS: [ ]+ -> skip;
+"#),
+        ("assoc_element_options", r#"grammar Assoc;
+s: expr;
+expr: expr <assoc=right> '^' factor | factor;
+factor: NUM | '(' expr ')';
+NUM: [0-9]+;
+WS: [ ]+ -> skip;
+"#),
+        ("exception_groups_invocation_args", r#"grammar Exc;
+s: pair[1, 'x'] list catch [Exception e] { } finally { };
+pair[int n, String s]: NUM s?;
+list: pair*;
+NUM: [0-9]+;
+WS: [ ]+ -> skip;
+"#),
+        ("scoped_actions_header", r#"grammar Scoped;
+@header { import java.util.*; }
+s: 'x' { System.out.println("hi"); }? 'y';
+"#),
+        ("implicit_literals", r#"grammar Imp;
+s: 'if' expr 'then' expr 'else' expr;
+expr: ID | NUMBER | '(' expr ')';
+ID: [a-z]+;
+NUMBER: [0-9]+;
+WS: [ ]+ -> skip;
+"#),
+        ("unicode_escapes", r#"grammar Uni;
+s: HEX+;
+HEX: '0'..'9' [a-zA-Z\u0041-\u005A]*;
+"#),
+    ];
+
+    for (label, src) in cases {
+        let strict = parse_grammar_source(src)
+            .unwrap_or_else(|e| panic!("{label}: strict parse failed: {e}"));
+        let (recovered, diags) = parse_grammar_source_detailed(src);
+        assert!(diags.is_empty(), "{label}: recover emitted diagnostics: {diags:?}");
+        let recovered = recovered.unwrap_or_else(|| panic!("{label}: recover returned no grammar"));
+        assert_eq!(strict, recovered, "{label}: strict/recover AST divergence");
+    }
+}

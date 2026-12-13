@@ -247,7 +247,7 @@ impl ErrorBag {
             None
         } else if self.diagnostics.len() == 1 {
             // Collapse to a single Error to keep the simple API ergonomic.
-            let d = self.diagnostics.into_iter().next().unwrap();
+            let d = self.diagnostics.into_iter().next().expect("non-empty checked above");
             match d.severity {
                 DiagnosticSeverity::Error => {
                     let loc = d.location.unwrap_or(SourceLocation::new(0, 0));

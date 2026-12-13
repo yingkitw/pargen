@@ -49,7 +49,7 @@ fn transform_direct_left_recursion(rule: &Rule) -> Vec<Rule> {
             base_alts.push(alt.clone());
             continue;
         }
-        if let ElementKind::RuleRef(name) = &alt.elements.first().unwrap().kind
+        if let ElementKind::RuleRef(name) = &alt.elements.first().expect("emptiness checked above").kind
             && name == &rule.name {
                 let suffix: Vec<Element> = alt.elements[1..].to_vec();
                 let label = alt.label.clone();
@@ -124,7 +124,7 @@ fn eliminate_indirect_lr(
             new_alts.push(alt.clone());
             continue;
         }
-        if let ElementKind::RuleRef(name) = &alt.elements.first().unwrap().kind
+        if let ElementKind::RuleRef(name) = &alt.elements.first().expect("emptiness checked above").kind
             && processed_names.contains(name)
                 && let Some(other_rule) = all_rules.iter().find(|r| r.name == *name) {
                     for other_alt in &other_rule.alternatives {

@@ -190,7 +190,7 @@ fn gen_lexer_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     }
 
     for rule in pg.lexer_rules() {
-        gen_altset(w, pg, &format!("_{}", lexer_matcher(pg, &rule.name).unwrap()), &rule.alternatives, block_ids);
+        gen_altset(w, pg, &format!("_{}", lexer_matcher(pg, &rule.name).expect("lexer matcher must exist for emitted rule")), &rule.alternatives, block_ids);
     }
 
     for (tok_name, lit) in &pg.implicit_literals {
@@ -495,7 +495,7 @@ fn py_char_lit_char(c: char) -> String {
 /// Emit `def _match_implicit_<tok>(self) -> bool` for a literal that
 /// appears in parser rules but has no lexer rule.
 fn gen_implicit_matcher(w: &mut super::CodeWriter, pg: &ProcessedGrammar, tok_name: &str, lit: &str) {
-    let fn_name = format!("_{}", lexer_matcher(pg, tok_name).unwrap());
+    let fn_name = format!("_{}", lexer_matcher(pg, tok_name).expect("lexer matcher must exist for emitted rule"));
     w.line(&format!("def {}(self) -> bool:", fn_name));
     w.indent();
     w.line("sp, sl, sc = self.pos, self.line, self.col");
@@ -559,8 +559,8 @@ fn gen_mode_dispatch(
 
     for (idx, cand) in cands.iter().enumerate() {
         let matcher = match cand {
-            DispatchCand::Rule(r) => format!("_{}", lexer_matcher(pg, &r.name).unwrap()),
-            DispatchCand::Lit(t) => format!("_{}", lexer_matcher(pg, t).unwrap()),
+            DispatchCand::Rule(r) => format!("_{}", lexer_matcher(pg, &r.name).expect("lexer matcher must exist for emitted rule")),
+            DispatchCand::Lit(t) => format!("_{}", lexer_matcher(pg, t).expect("lexer matcher must exist for emitted rule")),
         };
         w.line("self.pos, self.line, self.col = sp, sl, sc");
         w.line(&format!("if self.{}():", matcher));
