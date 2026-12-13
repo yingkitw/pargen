@@ -16,6 +16,8 @@ export interface SimpleToken {
   text: string;
   line: number;
   col: number;
+  /** Lexer channel: 0 = default (parser-visible), nonzero = off-channel. */
+  channel: number;
 }
 
 export type SimpleLexerMode =
@@ -57,7 +59,7 @@ export class SimpleLexer {
           throw new Error(`Unexpected character '${this.input[this.pos]}' at line ${this.line} col ${this.col}`);
       }
     }
-  tokens.push({ kind: SimpleTokenKind.Eof, text: '', line: this.line, col: this.col });
+  tokens.push({ kind: SimpleTokenKind.Eof, text: '', line: this.line, col: this.col, channel: 0 });
   return tokens;
 }
 
@@ -272,12 +274,12 @@ private match_i_d_alt0(idx: number): boolean {
       switch (bestIdx) {
         case 0: {
           const text = this.input.substring(sp, bestEnd);
-          return { kind: 'token', token: { kind: SimpleTokenKind.HELLO, text, line: sl, col: sc } };
+          return { kind: 'token', token: { kind: SimpleTokenKind.HELLO, text, line: sl, col: sc, channel: 0 } };
         }
         break;
         case 1: {
           const text = this.input.substring(sp, bestEnd);
-          return { kind: 'token', token: { kind: SimpleTokenKind.ID, text, line: sl, col: sc } };
+          return { kind: 'token', token: { kind: SimpleTokenKind.ID, text, line: sl, col: sc, channel: 0 } };
         }
         break;
         case 2: {
@@ -328,6 +330,9 @@ private match_i_d_alt0(idx: number): boolean {
     }
 
     private current(): SimpleToken {
+      while (this.pos + 1 < this.tokens.length && this.tokens[this.pos].channel !== 0) {
+        this.pos++;
+      }
       return this.tokens[this.pos] || this.tokens[this.tokens.length - 1];
     }
 

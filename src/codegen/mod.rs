@@ -257,6 +257,29 @@ pub(crate) fn lexer_matcher(pg: &ProcessedGrammar, name: &str) -> Option<String>
     Some(format!("match_{}__{}", base, idx))
 }
 
+/// Channel index for a lexer rule's `-> channel(X)` command: numeric
+/// args pass through literally (ANTLR `channel(2)`), named channels map
+/// to 1-based indices in `Grammar::channels()` order. Rules without a
+/// channel command get `0` (the default channel).
+pub(crate) fn channel_expr(pg: &ProcessedGrammar, rule: &crate::grammar::ast::Rule) -> String {
+    let Some(arg) = rule
+        .commands
+        .iter()
+        .find(|c| c.name == "channel")
+        .and_then(|c| c.arg.as_deref())
+    else {
+        return "0".to_string();
+    };
+    if arg.chars().all(|c| c.is_ascii_digit()) {
+        return arg.to_string();
+    }
+    match pg.grammar.channels().iter().position(|c| c.name == arg) {
+        Some(i) => (i + 1).to_string(),
+        // Undeclared name — still off the default channel.
+        None => "1".to_string(),
+    }
+}
+
 /// True when a rule's alternatives need ordered backtracking trials instead of
 /// a plain first-token dispatch: either an alternative has an opaque first
 /// element (its viability can't be decided by looking at the current token),

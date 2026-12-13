@@ -14,7 +14,7 @@
 
 ## Non-Goals
 
-- Full ANTLR4 feature parity. Specifically: semantic predicate *enforcement* is detected and reported but not executed at runtime; lexer *channel routing* is executed on the Rust target (off-channel tokens are skipped by the parser) and report-only elsewhere.
+- Full ANTLR4 feature parity. Specifically: semantic predicate *enforcement* is detected and reported but not executed at runtime.
 - Incremental or error-tolerant parsing in generated parsers.
 - Building a full compiler pipeline (type checking, optimization, code emission beyond parsers).
 - Visitor/listener generation for the non-Rust targets (the Rust target emits them; see below).
@@ -26,7 +26,7 @@
 | Lexer modes (`mode NAME;`) | Implemented in all 7 imperative targets (Rust/Go/TypeScript/Python/Java/C/C++) with a real mode stack. Tree-sitter has no mode concept — its `grammar.js` is a token DSL. |
 | Visitor / listener traits | Implemented in the Rust target only. |
 | Semantic predicates (`{ ... }?`) | Detection + reporting only. Not enforced at runtime in any target. |
-| Lexer channels (`-> channel(NAME)`) | Detection + reporting only. Tokens are not routed by channel in any target. |
+| Lexer channels (`-> channel(NAME)`) | Routed in all 7 imperative targets: tokens carry a channel index, the lexer stamps `-> channel(X)` results, and the parser skips off-channel tokens (off-channel tokens remain in the raw stream for tooling). Tree-sitter has no channel concept. |
 | Grammar `import` / `tokenVocab` | Resolved recursively via `resolve_grammar_deps_with_libs` — sibling `.g4` files first, then `--lib` dirs (ANTLR `-lib` equivalent); `.tokens` vocab files are supported for `tokenVocab`. CLI `generate`/`check`/`parse` only (MCP takes grammar text). |
 
 ## Technical Stack

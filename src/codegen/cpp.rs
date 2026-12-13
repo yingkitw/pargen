@@ -1,8 +1,8 @@
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
 use crate::codegen::{
-    collect_alt_blocks, collect_tokens, eof_aware_token, escape_string, pascal_case,
-    lexer_matcher, resolve_lexer_ref, CodeGenerator,
+    channel_expr, collect_alt_blocks, collect_tokens, eof_aware_token, escape_string,
+    pascal_case, lexer_matcher, resolve_lexer_ref, CodeGenerator,
 };
 use crate::grammar::ast::*;
 
@@ -80,6 +80,7 @@ fn gen_token_struct(w: &mut super::CodeWriter, name: &str) {
     w.line("std::string text;");
     w.line("int line = 0;");
     w.line("int col = 0;");
+    w.line("int channel = 0;  // 0 = default (parser-visible), nonzero = off-channel");
     w.dedent();
     w.line("};");
     w.blank();
@@ -542,9 +543,10 @@ fn gen_mode_dispatch(
                         .and_then(|c| c.arg.as_deref())
                         .unwrap_or(&rule.name);
                     w.line("r.step = LexStep::Token;");
+                    let ch = channel_expr(pg, rule);
                     w.line(&format!(
-                        "r.token = {}Token{{{name}TokenKind::{}, std::string(input_.substr(sp.p, bestEnd - sp.p)), sp.l, sp.c}};",
-                        name, cpp_token_ident(kind)
+                        "r.token = {}Token{{{name}TokenKind::{}, std::string(input_.substr(sp.p, bestEnd - sp.p)), sp.l, sp.c, {}}};",
+                        name, cpp_token_ident(kind), ch
                     ));
                     w.line("return r;");
                 }
@@ -651,8 +653,10 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.line(&format!("size_t depth_limit_ = {};", DEFAULT_MAX_DEPTH));
     w.blank();
 
-    w.line(&format!("const {}Token& current() const {{", name));
+    w.line(&format!("const {}Token& current() {{", name));
     w.indent();
+    // Off-channel tokens (channel != 0) are invisible to the parser.
+    w.line("while (pos_ + 1 < tokens_.size() && tokens_[pos_].channel != 0) { ++pos_; }");
     w.line("return pos_ < tokens_.size() ? tokens_[pos_] : tokens_.back();");
     w.dedent();
     w.line("}");

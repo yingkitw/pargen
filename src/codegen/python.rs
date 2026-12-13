@@ -1,8 +1,8 @@
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
 use crate::codegen::{
-    collect_alt_blocks, collect_tokens, eof_aware_token, escape_string, lexer_matcher, resolve_lexer_ref,
-    snake_case, CodeGenerator,
+    channel_expr, collect_alt_blocks, collect_tokens, eof_aware_token, escape_string, lexer_matcher,
+    resolve_lexer_ref, snake_case, CodeGenerator,
 };
 use crate::grammar::ast::*;
 
@@ -61,6 +61,7 @@ fn gen_token_class(w: &mut super::CodeWriter, name: &str) {
     w.line("text: str = \"\"");
     w.line("line: int = 0");
     w.line("col: int = 0");
+    w.line("channel: int = 0  # 0 = default (parser-visible), nonzero = off-channel");
     w.dedent();
     w.blank();
 }
@@ -616,16 +617,17 @@ fn gen_mode_dispatch(
                         .and_then(|c| c.arg.as_deref())
                         .unwrap_or(&rule.name);
                     w.line("text = self.input[sp:best_end]");
+                    let ch = channel_expr(pg, rule);
                     w.line(&format!(
-                        "return _LExStep.Token, {}Token(kind={}TokenKind.{}, text=text, line=sl, col=sc)",
-                        name, name, kind
+                        "return _LExStep.Token, {}Token(kind={}TokenKind.{}, text=text, line=sl, col=sc, channel={})",
+                        name, name, kind, ch
                     ));
                 }
             }
             DispatchCand::Lit(tok) => {
                 w.line("text = self.input[sp:best_end]");
                 w.line(&format!(
-                    "return _LExStep.Token, {}Token(kind={}TokenKind.{}, text=text, line=sl, col=sc)",
+                    "return _LExStep.Token, {}Token(kind={}TokenKind.{}, text=text, line=sl, col=sc, channel=0)",
                     name, name, tok
                 ));
             }
@@ -698,6 +700,10 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
 
     w.line(&format!("def _current(self) -> {}Token:", name));
     w.indent();
+    w.line("while self.pos + 1 < len(self.tokens) and self.tokens[self.pos].channel != 0:");
+    w.indent();
+    w.line("self.pos += 1");
+    w.dedent();
     w.line("if self.pos < len(self.tokens): return self.tokens[self.pos]");
     w.line("return self.tokens[-1]");
     w.dedent();

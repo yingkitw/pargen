@@ -1,8 +1,8 @@
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
 use crate::codegen::{
-    collect_alt_blocks, collect_tokens, escape_string, lexer_matcher, resolve_lexer_ref, snake_case,
-    CodeGenerator,
+    channel_expr, collect_alt_blocks, collect_tokens, escape_string, lexer_matcher,
+    resolve_lexer_ref, snake_case, CodeGenerator,
 };
 use crate::grammar::ast::*;
 
@@ -73,6 +73,7 @@ fn gen_token_struct(w: &mut super::CodeWriter, name: &str) {
     w.line("char* text;");
     w.line("int line;");
     w.line("int col;");
+    w.line("int channel;  /* 0 = default (parser-visible), nonzero = off-channel */");
     w.dedent();
     w.line(&format!("}} {}Token;", name));
     w.blank();
@@ -250,6 +251,7 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.line("char* text;");
     w.line("int line;");
     w.line("int col;");
+    w.line("int channel;");
     w.dedent();
     w.line("} XLexResult;");
     w.blank();
@@ -270,7 +272,7 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.blank();
     w.line("while (lexer->pos < input_len) {");
     w.indent();
-    w.line(&format!("XLexResult r = {{0, {}_Token_EOF, NULL, 0, 0}};", name));
+    w.line(&format!("XLexResult r = {{0, {}_Token_EOF, NULL, 0, 0, 0}};", name));
     for (i, mode) in modes.iter().enumerate() {
         let kw = if i == 0 { "if" } else { "else if" };
         w.line(&format!("{} (strcmp(lexer->mode, \"{}\") == 0) {{ tryMatchMode{}(lexer, &r); }}", kw, mode, mode));
@@ -282,6 +284,7 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.line("tokens[count].text = r.text;");
     w.line("tokens[count].line = r.line;");
     w.line("tokens[count].col = r.col;");
+    w.line("tokens[count].channel = r.channel;");
     w.line("count++;");
     w.dedent();
     w.line("} else if (r.step == 0) {");
@@ -299,6 +302,7 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.line("tokens[count].text = strdup(\"\");");
     w.line("tokens[count].line = lexer->line;");
     w.line("tokens[count].col = lexer->col;");
+    w.line("tokens[count].channel = 0;");
     w.line("count++;");
     w.blank();
     w.line("*out_count = count;");
@@ -664,6 +668,8 @@ fn gen_mode_dispatch(
                     w.line("memcpy(out->text, l->input + sp, best_end - sp);");
                     w.line("out->text[best_end - sp] = '\\0';");
                     w.line("out->line = sl; out->col = sc;");
+                    let ch = channel_expr(pg, rule);
+                    w.line(&format!("out->channel = {};", ch));
                     w.line("return;");
                 }
             }
@@ -674,6 +680,7 @@ fn gen_mode_dispatch(
                 w.line("memcpy(out->text, l->input + sp, best_end - sp);");
                 w.line("out->text[best_end - sp] = '\\0';");
                 w.line("out->line = sl; out->col = sc;");
+                w.line("out->channel = 0;");
                 w.line("return;");
             }
         }
@@ -857,6 +864,7 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
 
     w.line(&format!("static {}Token* parser_current({}Parser* p) {{", name, name));
     w.indent();
+    w.line("while (p->pos + 1 < p->count && p->tokens[p->pos].channel != 0) { p->pos++; }");
     w.line("if (p->pos < p->count) return &p->tokens[p->pos];");
     w.line("return &p->tokens[p->count - 1];");
     w.dedent();

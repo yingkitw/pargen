@@ -685,7 +685,7 @@ fn gen_mode_dispatch(
                         .and_then(|c| c.arg.as_deref())
                         .unwrap_or(&rule.name);
                     w.line("let text = self.input[sp..p].iter().collect::<String>();");
-                    let ch = channel_expr(pg, rule);
+                    let ch = super::channel_expr(pg, rule);
                     w.line(&format!(
                         "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc, {}))",
                         name, name, kind, ch
@@ -1577,25 +1577,3 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.blank();
 }
 
-/// Channel index for a lexer rule's `-> channel(X)` command, as a Rust
-/// expression: numeric args pass through literally (ANTLR `channel(2)`),
-/// named channels map to 1-based indices in `Grammar::channels()` order.
-/// Rules without a channel command get `0` (the default channel).
-fn channel_expr(pg: &ProcessedGrammar, rule: &Rule) -> String {
-    let Some(arg) = rule
-        .commands
-        .iter()
-        .find(|c| c.name == "channel")
-        .and_then(|c| c.arg.as_deref())
-    else {
-        return "0".to_string();
-    };
-    if arg.chars().all(|c| c.is_ascii_digit()) {
-        return arg.to_string();
-    }
-    match pg.grammar.channels().iter().position(|c| c.name == arg) {
-        Some(i) => (i + 1).to_string(),
-        // Undeclared name — still off the default channel.
-        None => "1".to_string(),
-    }
-}

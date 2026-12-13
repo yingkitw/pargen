@@ -19,12 +19,19 @@ public class SimpleParser {
         public final String text;
         public final int line;
         public final int col;
+        /** Lexer channel: 0 = default (parser-visible), nonzero = off-channel. */
+        public final int channel;
 
         public SimpleToken(SimpleTokenKind kind, String text, int line, int col) {
+            this(kind, text, line, col, 0);
+        }
+
+        public SimpleToken(SimpleTokenKind kind, String text, int line, int col, int channel) {
             this.kind = kind;
             this.text = text;
             this.line = line;
             this.col = col;
+            this.channel = channel;
         }
 
         @Override
@@ -270,7 +277,7 @@ public class SimpleParser {
                 }
                 case 1: {
                     String text = input.substring(sp, bestEnd);
-                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.ID, text, sl, sc));
+                    return new LexResult(LexStep.Token, new SimpleToken(SimpleTokenKind.ID, text, sl, sc, 0));
                 }
                 case 2: {
                     return new LexResult(LexStep.Skip, null);
@@ -337,6 +344,7 @@ public class SimpleParser {
     }
 
     private SimpleToken current() {
+        while (pos + 1 < tokens.size() && tokens.get(pos).channel != 0) { pos++; }
         return pos < tokens.size() ? tokens.get(pos) : tokens.get(tokens.size() - 1);
     }
 

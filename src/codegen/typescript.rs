@@ -1,7 +1,7 @@
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
 use crate::codegen::{
-    collect_alt_blocks, collect_tokens, eof_aware_token, escape_string,
+    channel_expr, collect_alt_blocks, collect_tokens, eof_aware_token, escape_string,
     pascal_case, lexer_matcher, resolve_lexer_ref, CodeGenerator,
 };
 use crate::grammar::ast::*;
@@ -57,6 +57,8 @@ fn gen_token_interface(w: &mut super::CodeWriter, name: &str) {
     w.line("text: string;");
     w.line("line: number;");
     w.line("col: number;");
+    w.line("/** Lexer channel: 0 = default (parser-visible), nonzero = off-channel. */");
+    w.line("channel: number;");
     w.dedent();
     w.line("}");
     w.blank();
@@ -143,7 +145,7 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.dedent();
     w.line("}");
     w.dedent();
-    w.line(&format!("tokens.push({{ kind: {}TokenKind.Eof, text: '', line: this.line, col: this.col }});", name));
+    w.line(&format!("tokens.push({{ kind: {}TokenKind.Eof, text: '', line: this.line, col: this.col, channel: 0 }});", name));
     w.line("return tokens;");
     w.dedent();
     w.line("}");
@@ -640,16 +642,17 @@ fn gen_mode_dispatch(
                         .and_then(|c| c.arg.as_deref())
                         .unwrap_or(&rule.name);
                     w.line("const text = this.input.substring(sp, bestEnd);");
+                    let ch = channel_expr(pg, rule);
                     w.line(&format!(
-                        "return {{ kind: 'token', token: {{ kind: {}TokenKind.{}, text, line: sl, col: sc }} }};",
-                        name, kind
+                        "return {{ kind: 'token', token: {{ kind: {}TokenKind.{}, text, line: sl, col: sc, channel: {} }} }};",
+                        name, kind, ch
                     ));
                 }
             }
             DispatchCand::Lit(tok) => {
                 w.line("const text = this.input.substring(sp, bestEnd);");
                 w.line(&format!(
-                    "return {{ kind: 'token', token: {{ kind: {}TokenKind.{}, text, line: sl, col: sc }} }};",
+                    "return {{ kind: 'token', token: {{ kind: {}TokenKind.{}, text, line: sl, col: sc, channel: 0 }} }};",
                     name, tok
                 ));
             }
@@ -735,6 +738,12 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
 
     w.line(&format!("private current(): {}Token {{", name));
     w.indent();
+    // Off-channel tokens (channel !== 0) are invisible to the parser.
+    w.line("while (this.pos + 1 < this.tokens.length && this.tokens[this.pos].channel !== 0) {");
+    w.indent();
+    w.line("this.pos++;");
+    w.dedent();
+    w.line("}");
     w.line("return this.tokens[this.pos] || this.tokens[this.tokens.length - 1];");
     w.dedent();
     w.line("}");

@@ -1,8 +1,8 @@
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
 use crate::codegen::{
-    collect_alt_blocks, collect_tokens, escape_string, pascal_case, lexer_matcher, resolve_lexer_ref,
-    CodeGenerator,
+    channel_expr, collect_alt_blocks, collect_tokens, escape_string, pascal_case, lexer_matcher,
+    resolve_lexer_ref, CodeGenerator,
 };
 use crate::grammar::ast::*;
 
@@ -76,13 +76,22 @@ fn gen_token_class(w: &mut super::CodeWriter, name: &str) {
     w.line("public final String text;");
     w.line("public final int line;");
     w.line("public final int col;");
+    w.line("/** Lexer channel: 0 = default (parser-visible), nonzero = off-channel. */");
+    w.line("public final int channel;");
     w.blank();
     w.line(&format!("public {}Token({}TokenKind kind, String text, int line, int col) {{", name, name));
+    w.indent();
+    w.line("this(kind, text, line, col, 0);");
+    w.dedent();
+    w.line("}");
+    w.blank();
+    w.line(&format!("public {}Token({}TokenKind kind, String text, int line, int col, int channel) {{", name, name));
     w.indent();
     w.line("this.kind = kind;");
     w.line("this.text = text;");
     w.line("this.line = line;");
     w.line("this.col = col;");
+    w.line("this.channel = channel;");
     w.dedent();
     w.line("}");
     w.blank();
@@ -652,9 +661,10 @@ fn gen_mode_dispatch(
                         .and_then(|c| c.arg.as_deref())
                         .unwrap_or(&rule.name);
                     w.line("String text = input.substring(sp, bestEnd);");
+                    let ch = channel_expr(pg, rule);
                     w.line(&format!(
-                        "return new LexResult(LexStep.Token, new {}Token({}TokenKind.{}, text, sl, sc));",
-                        name, name, kind
+                        "return new LexResult(LexStep.Token, new {}Token({}TokenKind.{}, text, sl, sc, {}));",
+                        name, name, kind, ch
                     ));
                 }
             }
@@ -773,6 +783,7 @@ fn gen_parser_inner(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
 
     w.line(&format!("private {}Token current() {{", name));
     w.indent();
+    w.line("while (pos + 1 < tokens.size() && tokens.get(pos).channel != 0) { pos++; }");
     w.line("return pos < tokens.size() ? tokens.get(pos) : tokens.get(tokens.size() - 1);");
     w.dedent();
     w.line("}");

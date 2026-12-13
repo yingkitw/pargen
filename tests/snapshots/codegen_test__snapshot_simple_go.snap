@@ -34,6 +34,8 @@ type SimpleToken struct {
 	Text string
 	Line int
 	Col  int
+	// Channel: 0 = default (parser-visible), nonzero = off-channel.
+	Channel int
 }
 
 type SimpleLexerMode int
@@ -80,7 +82,7 @@ func (l *SimpleLexer) Tokenize() ([]SimpleToken, error) {
 				return nil, fmt.Errorf("unexpected character %c at line %d col %d", c, l.line, l.col)
 		}
 	}
-tokens = append(tokens, SimpleToken{Kind: SimpleTokenEOF, Text: "", Line: l.line, Col: l.col})
+tokens = append(tokens, SimpleToken{Kind: SimpleTokenEOF, Text: "", Line: l.line, Col: l.col, Channel: 0})
 return tokens, nil
 }
 
@@ -344,10 +346,10 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 			switch bestIdx {
 				case 0:
 					text := string(l.input[sp:bestEnd])
-					return SimpleLexStepToken, SimpleToken{Kind: TokenHELLO, Text: text, Line: sl, Col: sc}
+					return SimpleLexStepToken, SimpleToken{Kind: TokenHELLO, Text: text, Line: sl, Col: sc, Channel: 0}
 				case 1:
 					text := string(l.input[sp:bestEnd])
-					return SimpleLexStepToken, SimpleToken{Kind: TokenID, Text: text, Line: sl, Col: sc}
+					return SimpleLexStepToken, SimpleToken{Kind: TokenID, Text: text, Line: sl, Col: sc, Channel: 0}
 				case 2:
 					return SimpleLexStepSkip, SimpleToken{}
 			}
@@ -393,6 +395,9 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 		}
 
 		func (p *SimpleParser) current() SimpleToken {
+			for p.pos+1 < len(p.tokens) && p.tokens[p.pos].Channel != 0 {
+				p.pos++
+			}
 			if p.pos < len(p.tokens) { return p.tokens[p.pos] }
 			return p.tokens[len(p.tokens)-1]
 		}

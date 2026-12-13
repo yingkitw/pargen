@@ -25,6 +25,7 @@ typedef struct {
     char* text;
     int line;
     int col;
+    int channel;  /* 0 = default (parser-visible), nonzero = off-channel */
 } SimpleToken;
 
 typedef struct SimpleNode {
@@ -119,6 +120,7 @@ typedef struct {
     char* text;
     int line;
     int col;
+    int channel;
 } XLexResult;
 
 static void tryMatchModeDEFAULT_MODE(SimpleLexer* l, XLexResult* out);
@@ -130,7 +132,7 @@ SimpleToken* simple_lexer_tokenize(SimpleLexer* lexer, int* out_count) {
     int input_len = (int)strlen(lexer->input);
 
     while (lexer->pos < input_len) {
-        XLexResult r = {0, Simple_Token_EOF, NULL, 0, 0};
+        XLexResult r = {0, Simple_Token_EOF, NULL, 0, 0, 0};
         if (strcmp(lexer->mode, "DEFAULT_MODE") == 0) { tryMatchModeDEFAULT_MODE(lexer, &r); }
         if (r.step == 2) {
             if (count >= capacity) { capacity *= 2; tokens = realloc(tokens, sizeof(tokens[0]) * capacity); }
@@ -138,6 +140,7 @@ SimpleToken* simple_lexer_tokenize(SimpleLexer* lexer, int* out_count) {
             tokens[count].text = r.text;
             tokens[count].line = r.line;
             tokens[count].col = r.col;
+            tokens[count].channel = r.channel;
             count++;
         } else if (r.step == 0) {
             fprintf(stderr, "Unexpected character '%c' at line %d col %d\n", lexer->input[lexer->pos], lexer->line, lexer->col);
@@ -150,6 +153,7 @@ SimpleToken* simple_lexer_tokenize(SimpleLexer* lexer, int* out_count) {
     tokens[count].text = strdup("");
     tokens[count].line = lexer->line;
     tokens[count].col = lexer->col;
+    tokens[count].channel = 0;
     count++;
 
     *out_count = count;
@@ -333,6 +337,7 @@ static void tryMatchModeDEFAULT_MODE(SimpleLexer* l, XLexResult* out) {
             memcpy(out->text, l->input + sp, best_end - sp);
             out->text[best_end - sp] = '\0';
             out->line = sl; out->col = sc;
+            out->channel = 0;
             return;
         }
         case 1: {
@@ -342,6 +347,7 @@ static void tryMatchModeDEFAULT_MODE(SimpleLexer* l, XLexResult* out) {
             memcpy(out->text, l->input + sp, best_end - sp);
             out->text[best_end - sp] = '\0';
             out->line = sl; out->col = sc;
+            out->channel = 0;
             return;
         }
         case 2: {
@@ -381,6 +387,7 @@ void simple_parser_set_depth_limit(SimpleParser* parser, int limit) {
 }
 
 static SimpleToken* parser_current(SimpleParser* p) {
+    while (p->pos + 1 < p->count && p->tokens[p->pos].channel != 0) { p->pos++; }
     if (p->pos < p->count) return &p->tokens[p->pos];
     return &p->tokens[p->count - 1];
 }

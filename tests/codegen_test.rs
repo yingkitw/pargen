@@ -752,18 +752,57 @@ fn test_parse_input_convenience_all_targets() {
 }
 
 #[test]
-fn test_rust_codegen_channel_routing() {
+fn test_codegen_channel_routing_all_targets() {
     let grammar = parse_grammar_source(
-        "grammar Chan;\ns: 'a' COMMENT 'b';\nCOMMENT: 'x'+ -> channel(HIDDEN);\nWS: [ ]+ -> skip;\n",
+        "grammar ChanTest;\ns: 'a' COMMENT 'b';\nCOMMENT: 'x'+ -> channel(HIDDEN);\nWS: [ ]+ -> skip;\n",
     )
     .unwrap();
-    let temp_dir = tempfile::tempdir().unwrap();
-    generate(grammar, "rust", temp_dir.path().to_str().unwrap()).unwrap();
 
-    let content = std::fs::read_to_string(temp_dir.path().join("chan_parser.rs")).unwrap();
-    // Token carries a channel index; lexer stamps it; parser skips
-    // non-default-channel tokens in current().
-    assert!(content.contains("pub channel: u8"));
-    assert!(content.contains("self.tokens[self.pos].channel != 0"));
-    assert!(content.contains("make_token(ChanTokenKind::COMMENT, text, sl, sc, 1)"));
+    // (lang, file, markers that prove channel routing is emitted)
+    let cases: &[(&str, &str, &[&str])] = &[
+        ("rust", "chantest_parser.rs", &[
+            "pub channel: u8",
+            "self.tokens[self.pos].channel != 0",
+            "make_token(ChanTestTokenKind::COMMENT, text, sl, sc, 1)",
+        ]),
+        ("go", "chantest_parser.go", &[
+            "Channel int",
+            "p.tokens[p.pos].Channel != 0",
+            "Channel: 1",
+        ]),
+        ("typescript", "chantest_parser.ts", &[
+            "channel: number;",
+            "this.tokens[this.pos].channel !== 0",
+            "channel: 1",
+        ]),
+        ("python", "chantest_parser.py", &[
+            "channel: int = 0",
+            "self.tokens[self.pos].channel != 0",
+            "channel=1",
+        ]),
+        ("java", "chantest_parser.java", &[
+            "public final int channel;",
+            "tokens.get(pos).channel != 0",
+            "sc, 1));",
+        ]),
+        ("cpp", "chantest_parser.hpp", &[
+            "int channel = 0;",
+            "tokens_[pos_].channel != 0",
+            "sp.c, 1};",
+        ]),
+        ("c", "chantest_parser.h", &[
+            "int channel;",
+            "p->tokens[p->pos].channel != 0",
+            "out->channel = 1;",
+        ]),
+    ];
+
+    for (lang, file, markers) in cases {
+        let temp_dir = tempfile::tempdir().unwrap();
+        generate(grammar.clone(), lang, temp_dir.path().to_str().unwrap()).unwrap();
+        let content = std::fs::read_to_string(temp_dir.path().join(file)).unwrap();
+        for marker in *markers {
+            assert!(content.contains(marker), "{}: missing `{}`", lang, marker);
+        }
+    }
 }

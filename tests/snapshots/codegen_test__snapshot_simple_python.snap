@@ -20,6 +20,7 @@ class SimpleToken:
     text: str = ""
     line: int = 0
     col: int = 0
+    channel: int = 0  # 0 = default (parser-visible), nonzero = off-channel
 
 class _LExStep(Enum):
     NoMatch = auto()
@@ -247,10 +248,10 @@ class SimpleLexer:
         self.pos, self.line, self.col = best_end, bl, bc
         if best_idx == 0:
             text = self.input[sp:best_end]
-            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.HELLO, text=text, line=sl, col=sc)
+            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.HELLO, text=text, line=sl, col=sc, channel=0)
         if best_idx == 1:
             text = self.input[sp:best_end]
-            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.ID, text=text, line=sl, col=sc)
+            return _LExStep.Token, SimpleToken(kind=SimpleTokenKind.ID, text=text, line=sl, col=sc, channel=0)
         if best_idx == 2:
             return _LExStep.Skip, None
         return _LExStep.NoMatch, None  # unreachable
@@ -280,6 +281,8 @@ class SimpleParser:
         return self._parse_start()
 
     def _current(self) -> SimpleToken:
+        while self.pos + 1 < len(self.tokens) and self.tokens[self.pos].channel != 0:
+            self.pos += 1
         if self.pos < len(self.tokens): return self.tokens[self.pos]
         return self.tokens[-1]
 
