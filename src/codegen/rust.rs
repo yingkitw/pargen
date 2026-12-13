@@ -89,6 +89,8 @@ fn gen_token_struct(w: &mut super::CodeWriter, name: &str) {
     w.line("pub text: String,");
     w.line("pub line: usize,");
     w.line("pub col: usize,");
+    w.line("/// Lexer channel index: 0 = default (parser-visible), nonzero = off-channel.");
+    w.line("pub channel: u8,");
     w.dedent();
     w.line("}");
     w.blank();
@@ -183,7 +185,7 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.line("}");
     w.blank();
 
-    w.line(&format!("tokens.push({}Token {{ kind: {}TokenKind::Eof, text: String::new(), line: self.line, col: self.col }});", name, name));
+    w.line(&format!("tokens.push({}Token {{ kind: {}TokenKind::Eof, text: String::new(), line: self.line, col: self.col, channel: 0 }});", name, name));
     w.line("Ok(tokens)");
     w.dedent();
     w.line("}");
@@ -216,9 +218,9 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar, modes
     w.line("}");
     w.blank();
 
-    w.line(&format!("fn make_token(&self, kind: {}TokenKind, text: String, start_line: usize, start_col: usize) -> {}Token {{", name, name));
+    w.line(&format!("fn make_token(&self, kind: {}TokenKind, text: String, start_line: usize, start_col: usize, channel: u8) -> {}Token {{", name, name));
     w.indent();
-    w.line(&format!("{name}Token {{ kind, text, line: start_line, col: start_col }}"));
+    w.line(&format!("{name}Token {{ kind, text, line: start_line, col: start_col, channel }}"));
     w.dedent();
     w.line("}");
     w.blank();
@@ -683,16 +685,17 @@ fn gen_mode_dispatch(
                         .and_then(|c| c.arg.as_deref())
                         .unwrap_or(&rule.name);
                     w.line("let text = self.input[sp..p].iter().collect::<String>();");
+                    let ch = channel_expr(pg, rule);
                     w.line(&format!(
-                        "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc))",
-                        name, name, kind
+                        "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc, {}))",
+                        name, name, kind, ch
                     ));
                 }
             }
             DispatchCand::Lit(tok) => {
                 w.line("let text = self.input[sp..p].iter().collect::<String>();");
                 w.line(&format!(
-                    "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc))",
+                    "{}LexStep::Token(self.make_token({}TokenKind::{}, text, sl, sc, 0))",
                     name, name, tok
                 ));
             }
@@ -902,9 +905,17 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.line("}");
     w.blank();
 
-    w.line(&format!("fn current(&self) -> &{}Token {{", name));
+    w.line(&format!("fn current(&mut self) -> &{}Token {{", name));
     w.indent();
-    w.line("self.tokens.get(self.pos).unwrap_or_else(|| self.tokens.last().unwrap())");
+    // Off-channel tokens (channel != 0) are invisible to the parser:
+    // skip them so dispatch, matching, and lookahead only see the
+    // default channel — ANTLR's LT(1) semantics.
+    w.line("while self.pos + 1 < self.tokens.len() && self.tokens[self.pos].channel != 0 {");
+    w.indent();
+    w.line("self.pos += 1;");
+    w.dedent();
+    w.line("}");
+    w.line("if self.pos < self.tokens.len() { &self.tokens[self.pos] } else { self.tokens.last().unwrap() }");
     w.dedent();
     w.line("}");
     w.blank();
@@ -979,7 +990,7 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
 /// comes from the computed FIRST sets.
 fn gen_first_predicate(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &ProcessedGrammar) {
     let fn_name = format!("is_{}_first", snake_case(&rule.name));
-    w.line(&format!("fn {}(&self) -> bool {{", fn_name));
+    w.line(&format!("fn {}(&mut self) -> bool {{", fn_name));
     w.indent();
     let empty = std::collections::HashSet::new();
     let first = pg.first_sets.get(&rule.name).unwrap_or(&empty);
@@ -1564,4 +1575,27 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
 
     w.line(&format!("impl std::error::Error for {}ParseError {{}}", name));
     w.blank();
+}
+
+/// Channel index for a lexer rule's `-> channel(X)` command, as a Rust
+/// expression: numeric args pass through literally (ANTLR `channel(2)`),
+/// named channels map to 1-based indices in `Grammar::channels()` order.
+/// Rules without a channel command get `0` (the default channel).
+fn channel_expr(pg: &ProcessedGrammar, rule: &Rule) -> String {
+    let Some(arg) = rule
+        .commands
+        .iter()
+        .find(|c| c.name == "channel")
+        .and_then(|c| c.arg.as_deref())
+    else {
+        return "0".to_string();
+    };
+    if arg.chars().all(|c| c.is_ascii_digit()) {
+        return arg.to_string();
+    }
+    match pg.grammar.channels().iter().position(|c| c.name == arg) {
+        Some(i) => (i + 1).to_string(),
+        // Undeclared name — still off the default channel.
+        None => "1".to_string(),
+    }
 }

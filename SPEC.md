@@ -14,7 +14,7 @@
 
 ## Non-Goals
 
-- Full ANTLR4 feature parity. Specifically: semantic predicate *enforcement* and lexer *channel routing* are detected and reported, but not executed at runtime.
+- Full ANTLR4 feature parity. Specifically: semantic predicate *enforcement* is detected and reported but not executed at runtime; lexer *channel routing* is executed on the Rust target (off-channel tokens are skipped by the parser) and report-only elsewhere.
 - Incremental or error-tolerant parsing in generated parsers.
 - Building a full compiler pipeline (type checking, optimization, code emission beyond parsers).
 - Visitor/listener generation for the non-Rust targets (the Rust target emits them; see below).

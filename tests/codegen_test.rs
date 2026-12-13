@@ -750,3 +750,20 @@ fn test_parse_input_convenience_all_targets() {
         assert!(content.contains(body), "{}: missing body `{}`", lang, body);
     }
 }
+
+#[test]
+fn test_rust_codegen_channel_routing() {
+    let grammar = parse_grammar_source(
+        "grammar Chan;\ns: 'a' COMMENT 'b';\nCOMMENT: 'x'+ -> channel(HIDDEN);\nWS: [ ]+ -> skip;\n",
+    )
+    .unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "rust", temp_dir.path().to_str().unwrap()).unwrap();
+
+    let content = std::fs::read_to_string(temp_dir.path().join("chan_parser.rs")).unwrap();
+    // Token carries a channel index; lexer stamps it; parser skips
+    // non-default-channel tokens in current().
+    assert!(content.contains("pub channel: u8"));
+    assert!(content.contains("self.tokens[self.pos].channel != 0"));
+    assert!(content.contains("make_token(ChanTokenKind::COMMENT, text, sl, sc, 1)"));
+}

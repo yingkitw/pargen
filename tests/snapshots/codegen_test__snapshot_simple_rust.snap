@@ -33,6 +33,8 @@ pub struct SimpleToken {
     pub text: String,
     pub line: usize,
     pub col: usize,
+    /// Lexer channel index: 0 = default (parser-visible), nonzero = off-channel.
+    pub channel: u8,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +78,7 @@ impl SimpleLexer {
             }
         }
 
-        tokens.push(SimpleToken { kind: SimpleTokenKind::Eof, text: String::new(), line: self.line, col: self.col });
+        tokens.push(SimpleToken { kind: SimpleTokenKind::Eof, text: String::new(), line: self.line, col: self.col, channel: 0 });
         Ok(tokens)
     }
 
@@ -96,8 +98,8 @@ impl SimpleLexer {
         self.input.get(self.pos + offset).copied()
     }
 
-    fn make_token(&self, kind: SimpleTokenKind, text: String, start_line: usize, start_col: usize) -> SimpleToken {
-        SimpleToken { kind, text, line: start_line, col: start_col }
+    fn make_token(&self, kind: SimpleTokenKind, text: String, start_line: usize, start_col: usize, channel: u8) -> SimpleToken {
+        SimpleToken { kind, text, line: start_line, col: start_col, channel }
     }
 
     fn lit(&mut self, s: &str) -> bool {
@@ -328,11 +330,11 @@ impl SimpleLexer {
                 match i {
                     0 => {
                         let text = self.input[sp..p].iter().collect::<String>();
-                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::HELLO, text, sl, sc))
+                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::HELLO, text, sl, sc, 0))
                     }
                     1 => {
                         let text = self.input[sp..p].iter().collect::<String>();
-                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::ID, text, sl, sc))
+                        SimpleLexStep::Token(self.make_token(SimpleTokenKind::ID, text, sl, sc, 0))
                     }
                     2 => {
                         SimpleLexStep::Skip
@@ -413,8 +415,11 @@ impl SimpleParser {
         self.parse_start()
     }
 
-    fn current(&self) -> &SimpleToken {
-        self.tokens.get(self.pos).unwrap_or_else(|| self.tokens.last().unwrap())
+    fn current(&mut self) -> &SimpleToken {
+        while self.pos + 1 < self.tokens.len() && self.tokens[self.pos].channel != 0 {
+            self.pos += 1;
+        }
+        if self.pos < self.tokens.len() { &self.tokens[self.pos] } else { self.tokens.last().unwrap() }
     }
 
     fn match_token(&mut self, kind: SimpleTokenKind) -> Option<&SimpleToken> {
@@ -436,7 +441,7 @@ impl SimpleParser {
         }
     }
 
-    fn is_start_first(&self) -> bool {
+    fn is_start_first(&mut self) -> bool {
         matches!(self.current().kind, SimpleTokenKind::HELLO)
     }
 
