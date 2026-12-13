@@ -65,39 +65,47 @@ pub fn generate_output(grammar: &ProcessedGrammar, lang: &str, output_dir: &Path
 }
 
 struct CodeWriter {
-    lines: Vec<String>,
+    buf: String,
     indent_level: usize,
     indent_str: String,
+    /// `indent_str` repeated `indent_level` times, maintained
+    /// incrementally so `line()` never re-allocates the prefix.
+    prefix: String,
 }
 
 impl CodeWriter {
     fn new(indent_str: &str) -> Self {
         Self {
-            lines: Vec::new(),
+            buf: String::new(),
             indent_level: 0,
             indent_str: indent_str.to_string(),
+            prefix: String::new(),
         }
     }
 
     fn line(&mut self, s: &str) {
         if s.is_empty() {
-            self.lines.push(String::new());
+            self.buf.push('\n');
         } else {
-            self.lines.push(format!("{}{}", self.indent_str.repeat(self.indent_level), s));
+            self.buf.push_str(&self.prefix);
+            self.buf.push_str(s);
+            self.buf.push('\n');
         }
     }
 
     fn blank(&mut self) {
-        self.lines.push(String::new());
+        self.buf.push('\n');
     }
 
     fn indent(&mut self) {
         self.indent_level += 1;
+        self.prefix.push_str(&self.indent_str);
     }
 
     fn dedent(&mut self) {
         if self.indent_level > 0 {
             self.indent_level -= 1;
+            self.prefix.truncate(self.prefix.len() - self.indent_str.len());
         }
     }
 
@@ -105,7 +113,9 @@ impl CodeWriter {
 
 impl std::fmt::Display for CodeWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.lines.join("\n"))
+        // `buf` keeps a trailing '\n' after every line; the original
+        // Vec<String> + join("\n") form had none — strip exactly one.
+        f.write_str(self.buf.strip_suffix('\n').unwrap_or(&self.buf))
     }
 }
 

@@ -24,7 +24,8 @@ src/
 ├── grammar/
 │   ├── ast.rs      — Grammar, Rule, Alternative, Element, ElementKind, CharSetDef, etc.
 │   ├── lexer.rs    — G4Lexer: tokenizes ANTLR4 source into G4TokenKind stream
-│   ├── parser.rs   — G4Parser: recursive-descent parser producing Grammar AST
+│   ├── parser.rs   — G4Parser: strict recursive-descent parser producing Grammar AST
+│   │   └── parser/recover.rs — error-recovery path (diagnostics + partial grammars)
 │   └── mod.rs      — re-exports
 ├── analysis/
 │   ├── first_follow.rs — FIRST/FOLLOW sets, implicit-token collection, ProcessedGrammar
@@ -352,7 +353,7 @@ Each target language lives in its own file (`rust.rs`, `go.rs`, etc.) and implem
 
 ### `CodeWriter`
 
-A small indentation helper used by every generator:
+A small indentation helper used by every generator. Internally a single growable `String` buffer plus an incrementally-maintained indent `prefix` — `line()` appends with zero per-line allocation (previously `Vec<String>` + `format!` + `indent_str.repeat(level)` per line, which dominated codegen cost):
 
 ```rust
 let mut w = CodeWriter::new("    ");
@@ -529,7 +530,7 @@ Full-run baseline (release profile, default warm-up/measurement, 50 samples, 202
 | full Rust pipeline | ~681 µs |
 | scaling N=64 | ~55.4 µs |
 
-Per-target codegen, quick-mode run (reduced warm-up, 2026-12-13, Apple Silicon — comparative only, not canonical): treesitter ~41 µs ≪ go ~133 µs ≈ cpp ~147 µs < rust ~195 µs < python ~190–335 µs < typescript ~292 µs < c ~319 µs < java ~362 µs; all 8 ≈ 1.39 ms. Codegen is ~30× slower than parsing — the dominant cost is `String` allocation per line via `CodeWriter`. Remaining benchmark work: hand-written-parser / `pest`/`lalrpop` reference comparisons, memory-footprint benches, and a CI regression threshold for sub-1.5× slowdowns.
+Per-target codegen, quick-mode run (reduced warm-up, 2026-12-13, Apple Silicon — comparative only, not canonical): treesitter ~48 µs < java ~68 µs < typescript ~79 µs ≈ python ~79 µs < c ~88 µs ≈ cpp ~87 µs < go ~103 µs < rust ~95 µs; all 8 ≈ 591 µs. (Post-`CodeWriter` rewrite: was 1.39 ms aggregate — per-line `String` allocation was the hotspot, now a single amortized buffer; rust 195→95 µs, java 362→68 µs.) Remaining benchmark work: hand-written-parser / `pest`/`lalrpop` reference comparisons, memory-footprint benches, and a CI regression threshold for sub-1.5× slowdowns.
 
 ---
 
