@@ -258,10 +258,15 @@ pub struct ProcessedGrammar {
 
 - Keywords (`grammar`, `lexer`, `parser`, `fragment`, `mode`, `skip`, `channel`, etc.)
 - Identifiers and string literals (single- and double-quoted)
-- Character sets `[a-zA-Z]`
-- Action blocks `{ ... }`
-- Operators and punctuation (`;`, `:`, `|`, `*`, `+`, `?`, `->`, etc.)
-- Line (`//`) and block (`/* */`) comments
+- Character sets `[a-zA-Z]` — scanned flat in lexer rules (a `[` inside is a
+  literal member, e.g. `[\]\\[]`) and nested in parser rules (rule args,
+  `returns`/`locals`/`catch` specs may contain `int[]`); the lexer tracks
+  rule context (name case + `:`/`;` boundaries) to pick the mode
+- Element options `<assoc = right>` and action blocks `{ ... }` (with
+  nested braces, `'...'`/`"..."` strings, `//` and `/* */` comments inside)
+- Operators and punctuation (`;`, `:`, `|`, `*`, `+`, `?`, `->`, `#`, `<...>`, etc.)
+- Line (`//`) and block (`/* */`) comments — block comments do NOT nest,
+  matching ANTLR4Lexer (`'/*' .*? '*/'`)
 
 Tokens carry `line`, `column`, and `offset` for error reporting.
 
@@ -272,11 +277,19 @@ Tokens carry `line`, `column`, and `offset` for error reporting.
 `G4Parser` is a recursive-descent parser over the token stream. It builds:
 
 1. Grammar header (`grammar Name;`)
-2. Options block
+2. Options block (grammar-level and rule-level `options { k = v; }`,
+   including `{ ... }` action-block values)
 3. Token / channel declarations
 4. Imports
-5. Actions (`@name { ... }`, `@scope::name { ... }`)
+5. Actions (`@name { ... }`, `@scope::name { ... }` — `parser`/`lexer`
+   scope names lex as keywords and are accepted explicitly)
 6. Rules (lexer rules with uppercase names, parser rules with lowercase names)
+   - rule modifiers (`public`/`private`/`protected`/`fragment`)
+   - `returns`/`throws`/`locals` clauses, rule-prequel `options {}`/`@action`
+   - rule-invocation args `rulename[arg, ...]` (parsed, not lowered)
+   - element options `<assoc = right>` (skipped)
+   - post-rule exception groups `catch [T e] { } finally { }` (skipped)
+   - alternative labels `# name` (skipped)
 
 Each rule contains one or more `Alternative`s, each containing `Element`s with `ElementKind`s.
 
@@ -443,7 +456,7 @@ pub fn generate(grammar: Grammar, lang: &str, output_dir: &str) -> anyhow::Resul
 
 These functions are the primary programmatic interface. `parse_grammar_source` is the strict entry point; `parse_grammar_source_detailed` is the recovery entry point — it returns the partial grammar plus every diagnostic, never `Err`.
 
-`resolve_grammar_deps` resolves `import X;` and `options { tokenVocab = X; }` references against `<base_dir>/<Name>.g4` files (recursively, with cycle protection). `tokenVocab` merges only the dependency's token side — lexer rules plus `tokens {}`/`channels {}` specs — matching ANTLR; `import` merges the full rule set. The importing grammar's own rules win on name conflicts; missing files are a hard error. The CLI `generate` and `check` commands call it automatically when `grammar.imports` is non-empty or `tokenVocab` is set; the MCP tools take grammar *text* (no filesystem context) so dep resolution is CLI-only. Note that `tokenVocab`/`import` names are resolved by convention (`<Name>.g4` in the grammar's directory) — subdirectory paths inside the name are honored via `Path::join`, but `.tokens` vocab files are not supported.
+`resolve_grammar_deps_with_libs` resolves `import X;` and `options { tokenVocab = X; }` references: `<Name>.g4` is searched in the importing file's directory first, then each `--lib` directory (ANTLR's `-lib` option; `resolve_grammar_deps` is the no-libs wrapper). If no `.g4` is found, `<Name>.tokens` vocabulary files are tried the same way — their `NAME = n` entries merge as token specs (this is how ANTLR's own grammars resolve `tokenVocab = predefined`). Resolution is recursive with cycle protection. `tokenVocab` merges only the dependency's token side — lexer rules plus `tokens {}`/`channels {}` specs — matching ANTLR; `import` merges the full rule set. The importing grammar's own rules win on name conflicts; missing files are a hard error. The CLI `generate`, `check`, and `parse` commands call it automatically when `grammar.imports` is non-empty or `tokenVocab` is set; the MCP tools take grammar *text* (no filesystem context) so dep resolution is CLI-only.
 
 > Generators implement `pargen::codegen::CodeGenerator` — deliberately not re-exported at the crate root (the dead `core` traits that used to shadow it were removed in v0.2.0).
 
@@ -470,13 +483,13 @@ Tests are organized by scope:
 
 | Test File | Count | Scope |
 |-----------|-------|-------|
-| `src/grammar/lexer.rs` (`#[cfg(test)]`) | 35 | Token kinds, literals, comments, errors, proptests, recovery |
-| `src/grammar/parser.rs` (`#[cfg(test)]`) | 54 | Grammar headers, rules, alternatives, labels, actions, fragments, error cases, recovery, modes, ANTLR4 charset/set/range/command syntax |
+| `src/grammar/lexer.rs` (`#[cfg(test)]`) | 47 | Token kinds, literals, comments, errors, proptests, recovery |
+| `src/grammar/parser.rs` (`#[cfg(test)]`) | 65 | Grammar headers, rules, alternatives, labels, actions, fragments, error cases, recovery, modes, ANTLR4 charset/set/range/command syntax |
 | `src/analysis/left_rec.rs` (`#[cfg(test)]`) | 7 | Direct/indirect left recursion, empty alternatives |
 | `src/analysis/first_follow.rs` (`#[cfg(test)]`) | 3 | Implicit-token name sanitization (digit-prefix, non-ASCII) |
 | `src/core/error.rs` (`#[cfg(test)]`) | 20 | Display, IO conversion, serde round-trip, clone/equality, ErrorBag + Diagnostic builders |
-| `src/grammar/ast.rs` (`#[cfg(test)]`) | 11 | Semantic-predicate detection, lexer-channel detection, mode dedup, serde shapes |
-| `tests/integration_test.rs` | 44 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar, `import`/`tokenVocab` dep resolution |
+| `src/grammar/ast.rs` (`#[cfg(test)]`) | 17 | Semantic-predicate detection, lexer-channel detection, mode dedup, serde shapes |
+| `tests/integration_test.rs` | 46 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar, `import`/`tokenVocab` dep resolution |
 | `tests/codegen_test.rs` | 38 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests, lexer-engine structure tests, trial-dispatch/block-matcher tests per target |
 | `tests/bench_smoke.rs` | 3 | Smoke-tests the public API the criterion benches depend on (`parse_grammar_source`, `parse_grammar_source_detailed`, `ProcessedGrammar::process`, `codegen::get_generator`). Ensures a regression in those APIs surfaces in `cargo test`, not only `cargo bench`. |
 | `tests/compile_check.rs` | 1 | Generates a feature-rich grammar (charsets, fragments, escapes, skip, modes, implicit literals, blocks, trial dispatch) in all 8 targets and compile-checks each with the real toolchain (`rustc`, `go build`, `tsc --strict`, `py_compile`, `javac`, `gcc`, `g++`, `node --check`); skips silently when a toolchain is absent |
@@ -485,7 +498,7 @@ Tests are organized by scope:
 | `tests/mcp_test.rs` | 11 | Calls each MCP tool method directly (no transport) and asserts on the JSON payloads; verifies `list_target_languages` matches `SUPPORTED_LANGUAGES`. Regression-guards the `Parameters<()>` → null inputSchema panic that crashed `pargen-mcp` on startup |
 | `tests/cli_test.rs` | 12 | End-to-end `pargen` binary tests via `CARGO_BIN_EXE_pargen`: `generate`/`init`/`check`/`parse` happy paths and error paths (bad lang, broken grammar, mutually exclusive `-i`/`-f`, missing input, unknown format, PATH-less rustc lookup). `parse` compile paths gated on rustc |
 
-**280 tests total**, all run with `cargo test`.
+**284 tests total**, all run with `cargo test`.
 
 ---
 

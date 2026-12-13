@@ -163,13 +163,34 @@ impl G4Parser {
         grammar: &mut Grammar,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<()> {
-        self.expect_recover(G4TokenKind::Options, diagnostics)?;
-        self.expect_recover(G4TokenKind::Lbrace, diagnostics)?;
+        self.parse_options_block_recover(&mut grammar.options, diagnostics);
+        Some(())
+    }
+
+    /// Recover-mode `options { k = v; ... }` block shared by grammar-
+    /// and rule-level options specs. Always returns `Some(())`-equivalent
+    /// progress — mismatches become diagnostics, not aborts.
+    fn parse_options_block_recover(
+        &mut self,
+        options: &mut std::collections::HashMap<String, String>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        if self.expect_recover(G4TokenKind::Options, diagnostics).is_none() {
+            return;
+        }
+        if self.expect_recover(G4TokenKind::Lbrace, diagnostics).is_none() {
+            return;
+        }
         while self.peek_kind() != G4TokenKind::Rbrace && !self.at_end() {
-            let key = self.expect_recover(G4TokenKind::Id, diagnostics)?;
-            self.expect_recover(G4TokenKind::Assign, diagnostics)?;
+            let Some(key) = self.expect_recover(G4TokenKind::Id, diagnostics) else {
+                break;
+            };
+            let _ = self.expect_recover(G4TokenKind::Assign, diagnostics);
             let value = match self.peek_kind() {
-                G4TokenKind::Id | G4TokenKind::StringLit | G4TokenKind::IntLit => {
+                G4TokenKind::Id
+                | G4TokenKind::StringLit
+                | G4TokenKind::IntLit
+                | G4TokenKind::Action => {
                     self.advance().text
                 }
                 _ => {
@@ -178,14 +199,13 @@ impl G4Parser {
                         Diagnostic::error("expected option value")
                             .at(tok.line, tok.col),
                     );
-                    return None;
+                    break;
                 }
             };
-            self.expect_recover(G4TokenKind::Semi, diagnostics)?;
-            grammar.options.insert(key.text, value);
+            let _ = self.expect_recover(G4TokenKind::Semi, diagnostics);
+            options.insert(key.text, value);
         }
-        self.expect_recover(G4TokenKind::Rbrace, diagnostics)?;
-        Some(())
+        let _ = self.expect_recover(G4TokenKind::Rbrace, diagnostics);
     }
 
     fn parse_tokens_recover(
@@ -319,9 +339,15 @@ impl G4Parser {
         let name = name_tok.text;
         let is_lexer = is_fragment || name.chars().next().is_some_and(|c| c.is_uppercase());
 
+        // ANTLR `argActionBlock`: action block directly after the rule name.
+        if self.peek_kind() == G4TokenKind::Action {
+            self.advance();
+        }
+
         let mut return_type = None;
         let mut locals_decl = None;
         let mut throws = Vec::new();
+        let mut rule_options = std::collections::HashMap::new();
 
         if !is_lexer {
             if self.match_kind(G4TokenKind::Lbrack).is_some() {
@@ -364,15 +390,26 @@ impl G4Parser {
                 }
                 let _ = self.expect_recover(G4TokenKind::Rbrack, diagnostics);
             }
+        }
 
-            while self.peek_kind() == G4TokenKind::At {
-                self.advance();
-                if self.expect_recover(G4TokenKind::Id, diagnostics).is_none() {
-                    return self.make_partial_rule(name, is_fragment, modifiers, return_type, locals_decl, throws);
+        // ANTLR `rulePrequel*`: `options { ... }` and `@action { ... }`
+        // in any order/repetition before the colon (the only clause
+        // position for lexer rules).
+        loop {
+            match self.peek_kind() {
+                G4TokenKind::Options => {
+                    self.parse_options_block_recover(&mut rule_options, diagnostics);
                 }
-                if self.expect_recover(G4TokenKind::Action, diagnostics).is_none() {
-                    return self.make_partial_rule(name, is_fragment, modifiers, return_type, locals_decl, throws);
+                G4TokenKind::At => {
+                    self.advance();
+                    if self.expect_recover(G4TokenKind::Id, diagnostics).is_none() {
+                        break;
+                    }
+                    if self.expect_recover(G4TokenKind::Action, diagnostics).is_none() {
+                        break;
+                    }
                 }
+                _ => break,
             }
         }
 
@@ -415,9 +452,17 @@ impl G4Parser {
                     }
                 };
                 let arg = if self.match_kind(G4TokenKind::Lparen).is_some() {
-                    let arg = match self.expect_recover(G4TokenKind::Id, diagnostics) {
-                        Some(t) => Some(t.text),
-                        None => {
+                    // `channel(2)` numeric args alongside identifier args.
+                    let arg = match self.peek_kind() {
+                        G4TokenKind::Id | G4TokenKind::IntLit | G4TokenKind::StringLit => {
+                            Some(self.advance().text)
+                        }
+                        _ => {
+                            let tok = self.current().clone();
+                            diagnostics.push(
+                                Diagnostic::error("Expected lexer command argument")
+                                    .at(tok.line, tok.col),
+                            );
                             let _ = self.expect_recover(G4TokenKind::Rparen, diagnostics);
                             None
                         }
@@ -435,6 +480,7 @@ impl G4Parser {
         }
 
         let _ = self.expect_recover(G4TokenKind::Semi, diagnostics);
+        self.skip_exception_group_recover(diagnostics);
 
         Some(Rule {
             name,
@@ -445,8 +491,34 @@ impl G4Parser {
             throws,
             alternatives,
             commands,
+            options: rule_options,
             mode: None,
         })
+    }
+
+    /// Recover-mode `exceptionGroup` skip — best-effort, diagnostics on
+    /// malformed `catch`/`finally` clauses but never fatal.
+    fn skip_exception_group_recover(&mut self, diagnostics: &mut Vec<Diagnostic>) {
+        loop {
+            let next_is = |kind: G4TokenKind| {
+                self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == kind)
+            };
+            let is_catch = self.peek_kind() == G4TokenKind::Id
+                && self.current().text == "catch"
+                && (next_is(G4TokenKind::Lbrack) || next_is(G4TokenKind::Action));
+            let is_finally = self.peek_kind() == G4TokenKind::Id
+                && self.current().text == "finally"
+                && next_is(G4TokenKind::Action);
+            if !is_catch && !is_finally {
+                break;
+            }
+            self.advance();
+            if is_catch && self.match_kind(G4TokenKind::Lbrack).is_some() {
+                let _ = self.expect_recover(G4TokenKind::BracketContent, diagnostics);
+                let _ = self.expect_recover(G4TokenKind::Rbrack, diagnostics);
+            }
+            let _ = self.expect_recover(G4TokenKind::Action, diagnostics);
+        }
     }
 
     fn make_partial_rule(
@@ -470,6 +542,7 @@ impl G4Parser {
                 throws,
                 alternatives: Vec::new(),
                 commands: Vec::new(),
+                options: std::collections::HashMap::new(),
                 mode: None,
             })
         }
@@ -584,6 +657,15 @@ impl G4Parser {
     }
 
     fn parse_options(&mut self, grammar: &mut Grammar) -> crate::core::Result<()> {
+        self.parse_options_into(&mut grammar.options)
+    }
+
+    /// Shared `options { k = v; ... }` block parser used for both
+    /// grammar-level and rule-level options specs.
+    fn parse_options_into(
+        &mut self,
+        options: &mut std::collections::HashMap<String, String>,
+    ) -> crate::core::Result<()> {
         self.expect(G4TokenKind::Options)?;
         self.expect(G4TokenKind::Lbrace)?;
         while self.peek_kind() != G4TokenKind::Rbrace && !self.at_end() {
@@ -593,6 +675,9 @@ impl G4Parser {
                 G4TokenKind::Id => self.advance().text,
                 G4TokenKind::StringLit => self.advance().text,
                 G4TokenKind::IntLit => self.advance().text,
+                // `key = { ... }` action-block option values (e.g.
+                // `contextSuperClass`) — the `{...}` lexes as Action here.
+                G4TokenKind::Action => self.advance().text,
                 _ => {
                     let tok = self.current();
                     return Err(Error::parser(
@@ -602,7 +687,7 @@ impl G4Parser {
                 }
             };
             self.expect(G4TokenKind::Semi)?;
-            grammar.options.insert(key, value);
+            options.insert(key, value);
         }
         self.expect(G4TokenKind::Rbrace)?;
         Ok(())
@@ -711,9 +796,16 @@ impl G4Parser {
         let name = self.expect(G4TokenKind::Id)?.text;
         let is_lexer = is_fragment || name.chars().next().is_some_and(|c| c.is_uppercase());
 
+        // ANTLR `argActionBlock`: an action block may directly follow the
+        // rule name (`r {init} : ...`).
+        if self.peek_kind() == G4TokenKind::Action {
+            self.advance();
+        }
+
         let mut return_type = None;
         let mut locals_decl = None;
         let mut throws = Vec::new();
+        let mut rule_options = std::collections::HashMap::new();
 
         if !is_lexer {
             if self.match_kind(G4TokenKind::Lbrack).is_some() {
@@ -746,11 +838,20 @@ impl G4Parser {
                 locals_decl = Some(content);
                 self.expect(G4TokenKind::Rbrack)?;
             }
+        }
 
-            while self.peek_kind() == G4TokenKind::At {
-                self.advance();
-                self.expect(G4TokenKind::Id)?;
-                self.expect(G4TokenKind::Action)?;
+        // ANTLR `rulePrequel*`: `options { ... }` and `@action { ... }`
+        // may appear in any order and repetition before the colon. For
+        // lexer rules this is the only clause position (`optionsSpec?`).
+        loop {
+            match self.peek_kind() {
+                G4TokenKind::Options => self.parse_options_into(&mut rule_options)?,
+                G4TokenKind::At => {
+                    self.advance();
+                    self.expect(G4TokenKind::Id)?;
+                    self.expect(G4TokenKind::Action)?;
+                }
+                _ => break,
             }
         }
 
@@ -778,7 +879,20 @@ impl G4Parser {
                     }
                 };
                 let arg = if self.match_kind(G4TokenKind::Lparen).is_some() {
-                    let arg = self.expect(G4TokenKind::Id)?.text;
+                    // `channel(2)` uses a numeric arg; `type(X)`/`mode(X)`
+                    // use identifiers. Accept all three permissively.
+                    let arg = match self.peek_kind() {
+                        G4TokenKind::Id | G4TokenKind::IntLit | G4TokenKind::StringLit => {
+                            self.advance().text
+                        }
+                        _ => {
+                            let tok = self.current();
+                            return Err(Error::parser(
+                                tok.line, tok.col,
+                                "Expected lexer command argument",
+                            ));
+                        }
+                    };
                     self.expect(G4TokenKind::Rparen)?;
                     Some(arg)
                 } else {
@@ -792,6 +906,7 @@ impl G4Parser {
         }
 
         self.expect(G4TokenKind::Semi)?;
+        self.skip_exception_group()?;
 
         Ok(Rule {
             name,
@@ -802,8 +917,41 @@ impl G4Parser {
             throws,
             alternatives,
             commands,
+            options: rule_options,
             mode: None,
         })
+    }
+
+    /// ANTLR `exceptionGroup`: `catch [Type e] { ... }` handlers and a
+    /// trailing `finally { ... }` may follow a rule's `;`. `catch` and
+    /// `finally` are plain identifiers here — they are distinguished
+    /// from same-named rules by what follows (`[`/`{` vs `:`).
+    fn skip_exception_group(&mut self) -> crate::core::Result<()> {
+        loop {
+            let next_is = |kind: G4TokenKind| {
+                self.tokens.get(self.pos + 1).is_some_and(|t| t.kind == kind)
+            };
+            let is_catch = self.peek_kind() == G4TokenKind::Id
+                && self.current().text == "catch"
+                && (next_is(G4TokenKind::Lbrack) || next_is(G4TokenKind::Action));
+            let is_finally = self.peek_kind() == G4TokenKind::Id
+                && self.current().text == "finally"
+                && next_is(G4TokenKind::Action);
+            if is_catch {
+                self.advance(); // `catch`
+                if self.match_kind(G4TokenKind::Lbrack).is_some() {
+                    let _ = self.expect(G4TokenKind::BracketContent)?;
+                    self.expect(G4TokenKind::Rbrack)?;
+                }
+                self.expect(G4TokenKind::Action)?;
+            } else if is_finally {
+                self.advance(); // `finally`
+                self.expect(G4TokenKind::Action)?;
+            } else {
+                break;
+            }
+        }
+        Ok(())
     }
 
     fn read_until_matching_bracket(&mut self) -> crate::core::Result<String> {
@@ -842,6 +990,12 @@ impl G4Parser {
     fn parse_lexer_alternative(&mut self) -> crate::core::Result<Alternative> {
         let mut elements = Vec::new();
         while !self.at_end() && !matches!(self.peek_kind(), G4TokenKind::Pipe | G4TokenKind::Semi | G4TokenKind::Rarrow) {
+            // `<k = v>` element options are precedence/disambiguation
+            // hints — skip them wherever they appear in the alternative.
+            if self.peek_kind() == G4TokenKind::ElementOptions {
+                self.advance();
+                continue;
+            }
             // Embedded actions `{ ... }` and predicates `{ ... }?` are
             // host-language hooks — skip them (consuming a trailing `?`)
             // rather than treating them as matchable elements.
@@ -1090,6 +1244,11 @@ impl G4Parser {
                 G4TokenKind::Pipe | G4TokenKind::Semi | G4TokenKind::Rparen
             )
         {
+            // `<k = v>` element/predicate options — skip (hints only).
+            if self.peek_kind() == G4TokenKind::ElementOptions {
+                self.advance();
+                continue;
+            }
             if let Some(elem) = self.parse_parser_element()? {
                 elements.push(elem);
             } else {
@@ -1121,10 +1280,22 @@ impl G4Parser {
         let kind = match self.peek_kind() {
             G4TokenKind::Id => {
                 let tok = self.advance();
-                if tok.text.chars().next().is_some_and(|c| c.is_uppercase()) {
-                    ElementKind::TokenRef(tok.text)
-                } else {
+                let is_rule = !tok
+                    .text
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_uppercase());
+                // Rule-invocation arguments `rulename[arg1, arg2]` —
+                // consumed and discarded (codegen does not lower them).
+                if is_rule && self.peek_kind() == G4TokenKind::Lbrack {
+                    self.advance();
+                    let _ = self.match_kind(G4TokenKind::BracketContent);
+                    let _ = self.expect(G4TokenKind::Rbrack);
+                }
+                if is_rule {
                     ElementKind::RuleRef(tok.text)
+                } else {
+                    ElementKind::TokenRef(tok.text)
                 }
             }
             G4TokenKind::StringLit => {

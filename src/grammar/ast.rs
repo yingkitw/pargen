@@ -231,6 +231,11 @@ pub struct Rule {
     pub throws: Vec<String>,
     pub alternatives: Vec<Alternative>,
     pub commands: Vec<LexerCommand>,
+    /// Rule-level `options { k = v; ... }` entries (ANTLR `optionsSpec`).
+    /// Parsed and stored for tooling/future codegen — most options
+    /// (e.g. `caseInsensitive`) are not yet enforced by generated parsers.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub options: HashMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
 }
@@ -597,6 +602,7 @@ mod tests {
             throws: Vec::new(),
             alternatives: alts,
             commands: Vec::new(),
+            options: HashMap::new(),
             mode: None,
         }
     }

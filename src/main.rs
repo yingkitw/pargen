@@ -25,6 +25,9 @@ enum Commands {
 
         #[arg(short, long, help = "Output directory", default_value = ".")]
         output: PathBuf,
+
+        #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
+        libs: Vec<PathBuf>,
     },
     Init {
         #[arg(short, long, help = "Name of the grammar")]
@@ -45,10 +48,16 @@ enum Commands {
 
         #[arg(long, help = "Output format (tree, tokens)", default_value = "tree")]
         format: String,
+
+        #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
+        libs: Vec<PathBuf>,
     },
     Check {
         #[arg(short, long, help = "Path to the .g4 grammar file")]
         grammar: PathBuf,
+
+        #[arg(long = "lib", help = "Directory to search for imported grammars (repeatable)")]
+        libs: Vec<PathBuf>,
     },
 }
 
@@ -72,8 +81,9 @@ fn run(cli: Cli) -> Result<ExitCode> {
             grammar,
             lang,
             output,
+            libs,
         } => {
-            let (grammar_ast, had_errors) = load_grammar(&grammar)?;
+            let (grammar_ast, had_errors) = load_grammar(&grammar, &libs)?;
             let output_str = output.to_string_lossy().to_string();
             pargen::generate(grammar_ast, &lang, &output_str)?;
             info!("Generated {} parser in {}", lang, output_str);
@@ -102,6 +112,7 @@ start: EOF;
             input,
             file,
             format,
+            libs,
         } => {
             let input_text = match (&input, &file) {
                 (Some(_), Some(_)) => {
@@ -111,10 +122,10 @@ start: EOF;
                 (Some(t), None) => t.clone(),
                 (None, Some(p)) => std::fs::read_to_string(p)?,
             };
-            run_parse(&grammar, &input_text, &format)
+            run_parse(&grammar, &input_text, &format, &libs)
         }
-        Commands::Check { grammar } => {
-            let (grammar_ast, had_errors) = load_grammar(&grammar)?;
+        Commands::Check { grammar, libs } => {
+            let (grammar_ast, had_errors) = load_grammar(&grammar, &libs)?;
             info!("Grammar '{}' parsed (with possible recovery)", grammar_ast.name);
             info!("  Lexer rules: {}", grammar_ast.lexer_rules().len());
             info!("  Parser rules: {}", grammar_ast.parser_rules().len());
@@ -157,7 +168,7 @@ start: EOF;
 /// `tokenVocab` dependencies relative to the grammar's directory.
 /// Returns the grammar plus whether any error-severity diagnostics were
 /// printed (callers map that to a non-zero exit code).
-fn load_grammar(grammar: &std::path::Path) -> Result<(pargen::Grammar, bool)> {
+fn load_grammar(grammar: &std::path::Path, libs: &[PathBuf]) -> Result<(pargen::Grammar, bool)> {
     let grammar_path = grammar.to_string_lossy().to_string();
     let source = std::fs::read_to_string(&grammar_path)?;
     let (grammar_ast, diagnostics) = pargen::parse_grammar_source_detailed(&source);
@@ -170,7 +181,7 @@ fn load_grammar(grammar: &std::path::Path) -> Result<(pargen::Grammar, bool)> {
         let base = std::path::Path::new(&grammar_path)
             .parent()
             .unwrap_or_else(|| std::path::Path::new("."));
-        pargen::resolve_grammar_deps(&mut grammar_ast, base)?;
+        pargen::resolve_grammar_deps_with_libs(&mut grammar_ast, base, libs)?;
     }
     Ok((grammar_ast, had_errors))
 }
@@ -179,11 +190,16 @@ fn load_grammar(grammar: &std::path::Path) -> Result<(pargen::Grammar, bool)> {
 /// dir, compile a tiny driver with `rustc`, and run it on the input.
 /// This is the only target usable for `parse` today — it is the reference
 /// implementation and needs no external runtime.
-fn run_parse(grammar: &std::path::Path, input: &str, format: &str) -> Result<ExitCode> {
+fn run_parse(
+    grammar: &std::path::Path,
+    input: &str,
+    format: &str,
+    libs: &[PathBuf],
+) -> Result<ExitCode> {
     if !matches!(format, "tree" | "tokens") {
         anyhow::bail!("unsupported format '{format}' (expected: tree, tokens)");
     }
-    let (grammar_ast, _) = load_grammar(grammar)?;
+    let (grammar_ast, _) = load_grammar(grammar, libs)?;
 
     rustc_available()?;
 

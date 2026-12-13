@@ -65,13 +65,25 @@ enum DepKind {
 /// rules are appended in dependency order. Dep `options` and `actions`
 /// are not merged. Missing files are an error.
 pub fn resolve_grammar_deps(grammar: &mut grammar::Grammar, base_dir: &std::path::Path) -> AnyhowResult<()> {
+    resolve_grammar_deps_with_libs(grammar, base_dir, &[])
+}
+
+/// Like [`resolve_grammar_deps`], but also searches each directory in
+/// `libs` for `<Name>.g4` when the file is not next to the importing
+/// grammar — the equivalent of ANTLR's `-lib` option.
+pub fn resolve_grammar_deps_with_libs(
+    grammar: &mut grammar::Grammar,
+    base_dir: &std::path::Path,
+    libs: &[std::path::PathBuf],
+) -> AnyhowResult<()> {
     let mut visited = std::collections::HashSet::new();
-    resolve_deps_inner(grammar, base_dir, &mut visited)
+    resolve_deps_inner(grammar, base_dir, libs, &mut visited)
 }
 
 fn resolve_deps_inner(
     grammar: &mut grammar::Grammar,
     base_dir: &std::path::Path,
+    libs: &[std::path::PathBuf],
     visited: &mut std::collections::HashSet<std::path::PathBuf>,
 ) -> AnyhowResult<()> {
     let mut deps: Vec<(String, DepKind)> = grammar
@@ -84,9 +96,40 @@ fn resolve_deps_inner(
     }
 
     for (dep_name, kind) in deps {
-        let path = base_dir.join(format!("{}.g4", dep_name));
+        // Search the importing file's directory first, then each `-lib`
+        // dir — matching ANTLR's lookup order. `tokenVocab`/`import` may
+        // also reference a serialized `.tokens` vocabulary file.
+        let file_stem = |ext: &str| format!("{}{}", dep_name, ext);
+        let mut candidates: Vec<std::path::PathBuf> = vec![base_dir.join(file_stem(".g4"))];
+        candidates.extend(libs.iter().map(|d| d.join(file_stem(".g4"))));
+        let g4_path = candidates.iter().find(|p| p.is_file()).cloned();
+
+        let (path, is_tokens) = match g4_path {
+            Some(p) => (p, false),
+            None => {
+                let mut tok_candidates: Vec<std::path::PathBuf> =
+                    vec![base_dir.join(file_stem(".tokens"))];
+                tok_candidates.extend(libs.iter().map(|d| d.join(file_stem(".tokens"))));
+                match tok_candidates.iter().find(|p| p.is_file()).cloned() {
+                    Some(p) => (p, true),
+                    None => (candidates[0].clone(), false),
+                }
+            }
+        };
+
         let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
         if !visited.insert(canon) {
+            continue;
+        }
+        if is_tokens {
+            let source = std::fs::read_to_string(&path).map_err(|e| {
+                anyhow::anyhow!("cannot resolve grammar dependency '{}': {}", dep_name, e)
+            })?;
+            for name in parse_tokens_file(&source) {
+                if !grammar.token_specs.contains(&name) {
+                    grammar.token_specs.push(name);
+                }
+            }
             continue;
         }
         let source = std::fs::read_to_string(&path).map_err(|e| {
@@ -95,10 +138,29 @@ fn resolve_deps_inner(
         let mut dep = parse_grammar_source(&source)
             .map_err(|e| anyhow::anyhow!("failed to parse dependency '{}': {}", dep_name, e))?;
         let dep_dir = path.parent().unwrap_or(base_dir).to_path_buf();
-        resolve_deps_inner(&mut dep, &dep_dir, visited)?;
+        resolve_deps_inner(&mut dep, &dep_dir, libs, visited)?;
         merge_dependency(grammar, &dep, kind);
     }
     Ok(())
+}
+
+/// Parse an ANTLR `.tokens` vocabulary file. Lines look like
+/// `NAME = 4`, `NAME='literal'`, or bare `NAME`; comments start with `#`.
+fn parse_tokens_file(source: &str) -> Vec<String> {
+    source
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let name = line.split(['=', ' ', '\'']).next()?.trim();
+            if name.is_empty() || !name.chars().next()?.is_alphabetic() && name != "_" {
+                return None;
+            }
+            Some(name.to_string())
+        })
+        .collect()
 }
 
 fn merge_dependency(grammar: &mut grammar::Grammar, dep: &grammar::Grammar, kind: DepKind) {

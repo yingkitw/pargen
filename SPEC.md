@@ -27,7 +27,7 @@
 | Visitor / listener traits | Implemented in the Rust target only. |
 | Semantic predicates (`{ ... }?`) | Detection + reporting only. Not enforced at runtime in any target. |
 | Lexer channels (`-> channel(NAME)`) | Detection + reporting only. Tokens are not routed by channel in any target. |
-| Grammar `import` / `tokenVocab` | Resolved recursively from sibling `.g4` files via `resolve_grammar_deps` (CLI `generate`/`check`/`parse`; MCP takes grammar text so deps are CLI-only). `.tokens` vocab files unsupported. |
+| Grammar `import` / `tokenVocab` | Resolved recursively via `resolve_grammar_deps_with_libs` — sibling `.g4` files first, then `--lib` dirs (ANTLR `-lib` equivalent); `.tokens` vocab files are supported for `tokenVocab`. CLI `generate`/`check`/`parse` only (MCP takes grammar text). |
 
 ## Technical Stack
 
@@ -72,7 +72,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 ## Quality Bar
 
-- All changes must pass `cargo test` (currently 280 tests).
+- All changes must pass `cargo test` (currently 284 tests).
 - New codegen targets require integration tests in `tests/`.
 - New lexer/parser behavior requires unit tests alongside the component.
 - Public API changes must be reflected in `README.md` and `ARCHITECTURE.md`.
@@ -84,10 +84,10 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 | Command | Description |
 |---------|-------------|
-| `generate -g <file> -l <lang> -o <dir>` | Parse grammar and emit target-language parser |
-| `check -g <file>` | Validate grammar and report rule counts |
+| `generate -g <file> -l <lang> -o <dir> [--lib <dir>]...` | Parse grammar and emit target-language parser |
+| `check -g <file> [--lib <dir>]...` | Validate grammar and report rule counts |
 | `init -n <name> -o <dir>` | Scaffold a minimal `.g4` file |
-| `parse -g <file> (-i <text> \| -f <file>) [--format tree\|tokens]` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, and run it on the input (requires `rustc` on PATH) |
+| `parse -g <file> (-i <text> \| -f <file>) [--format tree\|tokens] [--lib <dir>]...` | Generate the Rust parser to a temp dir, compile a driver with `rustc`, and run it on the input (requires `rustc` on PATH) |
 
 ## MCP Tools (`pargen-mcp`)
 

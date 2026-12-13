@@ -1,4 +1,5 @@
 use crate::grammar::ast::*;
+use std::collections::HashMap;
 
 pub fn eliminate_left_recursion(rules: &[Rule]) -> Vec<Rule> {
     let mut result = Vec::new();
@@ -77,6 +78,7 @@ fn transform_direct_left_recursion(rule: &Rule) -> Vec<Rule> {
         throws: rule.throws.clone(),
         alternatives: Vec::new(),
         commands: Vec::new(),
+        options: rule.options.clone(),
         mode: rule.mode.clone(),
     };
 
@@ -102,6 +104,7 @@ fn transform_direct_left_recursion(rule: &Rule) -> Vec<Rule> {
         throws: Vec::new(),
         alternatives: suffix_alts,
         commands: Vec::new(),
+        options: HashMap::new(),
         mode: rule.mode.clone(),
     };
 
@@ -146,6 +149,7 @@ fn eliminate_indirect_lr(
             throws: rule.throws.clone(),
             alternatives: new_alts,
             commands: rule.commands.clone(),
+            options: rule.options.clone(),
             mode: rule.mode.clone(),
         })
     } else {
@@ -177,6 +181,7 @@ mod tests {
                 .map(|elems| Alternative::new(elems.into_iter().map(Element::new).collect()))
                 .collect(),
             commands: Vec::new(),
+            options: HashMap::new(),
             mode: None,
         }
     }

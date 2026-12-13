@@ -620,6 +620,56 @@ fn test_resolve_import_merges_all_rules() {
     assert_eq!(grammar.rules.iter().filter(|r| r.name == "NUMBER").count(), 1);
 }
 
+/// `--lib` dirs are searched for `<Name>.g4` deps not next to the importer,
+/// matching ANTLR's `-lib` option.
+#[test]
+fn test_resolve_deps_via_lib_dir() {
+    let main_dir = tempfile::tempdir().unwrap();
+    let lib_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        lib_dir.path().join("Base.g4"),
+        "grammar Base;\nBASE_TOKEN: 'b';\n",
+    )
+    .unwrap();
+    std::fs::write(
+        main_dir.path().join("Main.g4"),
+        "grammar Main;\nimport Base;\nstart: BASE_TOKEN;\n",
+    )
+    .unwrap();
+
+    let mut grammar =
+        pargen::parse_grammar_file(main_dir.path().join("Main.g4").to_str().unwrap()).unwrap();
+    // Not resolvable without the lib dir.
+    assert!(pargen::resolve_grammar_deps(&mut grammar, main_dir.path()).is_err());
+    pargen::resolve_grammar_deps_with_libs(&mut grammar, main_dir.path(), &[lib_dir.path().to_path_buf()])
+        .unwrap();
+    assert!(grammar.find_rule("BASE_TOKEN").is_some());
+}
+
+/// `tokenVocab = X` may reference a serialized `.tokens` file (ANTLR's
+/// `predefined` vocabulary works this way) — its names merge as token
+/// specs with no rules.
+#[test]
+fn test_resolve_token_vocab_tokens_file() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("vocab.tokens"),
+        "# comment\nFOO = 1\nBAR='bar'\nBAZ\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("Main.g4"),
+        "parser grammar Main;\noptions { tokenVocab = vocab; }\nstart: FOO;\n",
+    )
+    .unwrap();
+
+    let mut grammar = pargen::parse_grammar_file(dir.path().join("Main.g4").to_str().unwrap()).unwrap();
+    pargen::resolve_grammar_deps(&mut grammar, dir.path()).unwrap();
+    for name in ["FOO", "BAR", "BAZ"] {
+        assert!(grammar.token_specs.iter().any(|s| s == name), "missing {}", name);
+    }
+}
+
 /// A missing dependency file is a hard error, not a silent skip.
 #[test]
 fn test_resolve_missing_dependency_errors() {

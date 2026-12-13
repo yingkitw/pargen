@@ -47,6 +47,8 @@ pub enum G4TokenKind {
 
     Action,
     BracketContent,
+    /// `<k = v, ...>` element/predicate options (e.g. `<assoc = right>`).
+    ElementOptions,
 
     Eof,
 }
@@ -98,6 +100,7 @@ impl std::fmt::Display for G4TokenKind {
             G4TokenKind::Caret => write!(f, "'^'"),
             G4TokenKind::Action => write!(f, "action"),
             G4TokenKind::BracketContent => write!(f, "bracket content"),
+            G4TokenKind::ElementOptions => write!(f, "element options"),
             G4TokenKind::Eof => write!(f, "EOF"),
         }
     }
@@ -158,6 +161,20 @@ pub struct G4Lexer {
     line: usize,
     col: usize,
     tokens: Vec<G4Token>,
+    /// `options {}`/`tokens {}`/`channels {}` block nesting — `;` inside
+    /// these is not a rule boundary.
+    decl_depth: usize,
+    /// True between a rule/header `;` and the next rule's `:` — the window
+    /// where a rule-name `Id` can appear.
+    expecting_rule_name: bool,
+    /// First `Id` seen while `expecting_rule_name` — the rule name.
+    rule_name_candidate: Option<String>,
+    /// Set by `@` while expecting a rule name (grammar-level `@x::y`
+    /// actions); cleared by the action's `{...}` block.
+    suppress_name_until_action: bool,
+    /// Whether the rule whose `:` was most recently committed is a lexer
+    /// rule (uppercase name) — decides `[` bracket scanning.
+    cur_is_lexer_rule: bool,
 }
 
 impl G4Lexer {
@@ -168,6 +185,68 @@ impl G4Lexer {
             line: 1,
             col: 1,
             tokens: Vec::new(),
+            decl_depth: 0,
+            expecting_rule_name: true,
+            rule_name_candidate: None,
+            suppress_name_until_action: false,
+            cur_is_lexer_rule: false,
+        }
+    }
+
+    /// Track rule context so `[` brackets can be scanned correctly:
+    /// ANTLR char sets in lexer rules are FLAT (`[` inside is a literal
+    /// member, e.g. `[\]\\[]`), while parser-rule brackets — rule args
+    /// `r[a, b]`, `returns [T x]`, `catch [E e]` — may nest (`int[]`).
+    fn observe_token(&mut self, tok: &G4Token) {
+        match tok.kind {
+            G4TokenKind::Lbrace => self.decl_depth += 1,
+            G4TokenKind::Rbrace => self.decl_depth = self.decl_depth.saturating_sub(1),
+            G4TokenKind::At if self.expecting_rule_name => {
+                self.suppress_name_until_action = true;
+            }
+            G4TokenKind::Action => self.suppress_name_until_action = false,
+            G4TokenKind::Id
+                if self.expecting_rule_name
+                    && self.decl_depth == 0
+                    && !self.suppress_name_until_action
+                    && self.rule_name_candidate.is_none()
+                    // `catch`/`finally` are reserved in ANTLR and only
+                    // appear in post-rule exception groups — never names.
+                    && tok.text != "catch"
+                    && tok.text != "finally" =>
+            {
+                self.rule_name_candidate = Some(tok.text.clone());
+            }
+            G4TokenKind::Colon => {
+                if let Some(name) = self.rule_name_candidate.take() {
+                    self.cur_is_lexer_rule = name
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_uppercase());
+                    self.expecting_rule_name = false;
+                }
+            }
+            G4TokenKind::Semi if self.decl_depth == 0 => {
+                self.expecting_rule_name = true;
+                self.rule_name_candidate = None;
+            }
+            _ => {}
+        }
+    }
+
+    fn push_tok(&mut self, tok: G4Token) {
+        self.observe_token(&tok);
+        self.tokens.push(tok);
+    }
+
+    /// Whether the `[` being scanned belongs to a parser-rule bracket
+    /// (nested scan) or a lexer char set (flat scan).
+    fn brackets_nest(&self) -> bool {
+        match &self.rule_name_candidate {
+            // Spec zone (`returns`/`locals`/`options` before `:`): the
+            // pending name's case tells us the rule type.
+            Some(name) => !name.chars().next().is_some_and(|c| c.is_uppercase()),
+            None => !self.cur_is_lexer_rule,
         }
     }
 
@@ -185,21 +264,24 @@ impl G4Lexer {
 
             if c == '\'' {
                 let tok = self.read_string_literal()?;
-                self.tokens.push(tok);
+                self.push_tok(tok);
             } else if c == '{' {
                 let tok = self.read_open_brace(offset, line, col)?;
-                self.tokens.push(tok);
+                self.push_tok(tok);
+            } else if c == '<' {
+                let tok = self.read_element_options(offset, line, col)?;
+                self.push_tok(tok);
             } else if c == '[' {
                 self.read_bracket_tokens();
             } else if c.is_ascii_digit() {
                 let tok = self.read_number(offset, line, col);
-                self.tokens.push(tok);
+                self.push_tok(tok);
             } else if c.is_alphabetic() || c == '_' {
                 let tok = self.read_identifier(offset, line, col);
-                self.tokens.push(tok);
+                self.push_tok(tok);
             } else {
                 let tok = self.read_symbol(offset, line, col)?;
-                self.tokens.push(tok);
+                self.push_tok(tok);
             }
         }
 
@@ -234,7 +316,7 @@ impl G4Lexer {
 
             if c == '\'' {
                 match self.read_string_literal() {
-                    Ok(tok) => self.tokens.push(tok),
+                    Ok(tok) => self.push_tok(tok),
                     Err(e) => {
                         if let Some(d) = diagnostic_from_error(&e) {
                             diagnostics.push(d);
@@ -244,7 +326,17 @@ impl G4Lexer {
                 }
             } else if c == '{' {
                 match self.read_open_brace(offset, line, col) {
-                    Ok(tok) => self.tokens.push(tok),
+                    Ok(tok) => self.push_tok(tok),
+                    Err(e) => {
+                        if let Some(d) = diagnostic_from_error(&e) {
+                            diagnostics.push(d);
+                        }
+                        self.recover_to_eof();
+                    }
+                }
+            } else if c == '<' {
+                match self.read_element_options(offset, line, col) {
+                    Ok(tok) => self.push_tok(tok),
                     Err(e) => {
                         if let Some(d) = diagnostic_from_error(&e) {
                             diagnostics.push(d);
@@ -256,13 +348,13 @@ impl G4Lexer {
                 self.read_bracket_tokens();
             } else if c.is_ascii_digit() {
                 let tok = self.read_number(offset, line, col);
-                self.tokens.push(tok);
+                self.push_tok(tok);
             } else if c.is_alphabetic() || c == '_' {
                 let tok = self.read_identifier(offset, line, col);
-                self.tokens.push(tok);
+                self.push_tok(tok);
             } else {
                 match self.read_symbol(offset, line, col) {
-                    Ok(tok) => self.tokens.push(tok),
+                    Ok(tok) => self.push_tok(tok),
                     Err(e) => {
                         if let Some(d) = diagnostic_from_error(&e) {
                             diagnostics.push(d);
@@ -315,23 +407,21 @@ impl G4Lexer {
                     self.advance();
                 }
             } else if c == '/' && self.peek_at(1) == Some('*') {
+                // ANTLR .g4 comments do NOT nest: the comment ends at the
+                // first `*/`, matching ANTLR4Lexer's `'/*' .*? '*/'`.
                 self.advance();
                 self.advance();
-                let mut depth = 1;
-                while self.pos < self.input.len() && depth > 0 {
-                    if self.input[self.pos] == '/' && self.peek_at(1) == Some('*') {
-                        depth += 1;
+                let mut closed = false;
+                while self.pos < self.input.len() {
+                    if self.input[self.pos] == '*' && self.peek_at(1) == Some('/') {
                         self.advance();
                         self.advance();
-                    } else if self.input[self.pos] == '*' && self.peek_at(1) == Some('/') {
-                        depth -= 1;
-                        self.advance();
-                        self.advance();
-                    } else {
-                        self.advance();
+                        closed = true;
+                        break;
                     }
+                    self.advance();
                 }
-                if depth > 0 {
+                if !closed {
                     return Err(crate::core::Error::lexer(self.line, self.col, "Unterminated block comment"));
                 }
             } else {
@@ -451,7 +541,8 @@ impl G4Lexer {
         let content_offset = self.pos;
         let content_line = self.line;
         let content_col = self.col;
-        let content = self.read_bracket_content();
+        let nest = self.brackets_nest();
+        let content = self.read_bracket_content(nest);
         self.tokens.push(G4Token::new(
             G4TokenKind::BracketContent,
             &content,
@@ -535,6 +626,19 @@ impl G4Lexer {
                         self.advance();
                     }
                 }
+                '/' if self.peek_at(1) == Some('/') => {
+                    // `//` line comment inside an action block — consume to
+                    // end of line so quotes/braces in the comment text can't
+                    // corrupt the brace/string scan.
+                    content.push('/');
+                    self.advance();
+                    content.push('/');
+                    self.advance();
+                    while self.pos < self.input.len() && self.input[self.pos] != '\n' {
+                        content.push(self.input[self.pos]);
+                        self.advance();
+                    }
+                }
                 '/' if self.peek_at(1) == Some('*') => {
                     content.push('/');
                     self.advance();
@@ -561,7 +665,67 @@ impl G4Lexer {
         Err(crate::core::Error::lexer(line, col, "Unterminated action block"))
     }
 
-    fn read_bracket_content(&mut self) -> String {
+    /// Read a `<k = v, ...>` element/predicate-options block (e.g.
+    /// `<assoc = right>`). `'...'` string values may contain `>` — the
+    /// scan is quote-aware so it does not stop early.
+    fn read_element_options(
+        &mut self,
+        offset: usize,
+        line: usize,
+        col: usize,
+    ) -> crate::core::Result<G4Token> {
+        self.advance(); // consume '<'
+        let mut content = String::new();
+        while self.pos < self.input.len() {
+            let c = self.input[self.pos];
+            if c == '>' {
+                self.advance();
+                return Ok(G4Token::new(
+                    G4TokenKind::ElementOptions,
+                    content.trim(),
+                    line,
+                    col,
+                    offset,
+                ));
+            }
+            if c == '\'' {
+                // Copy the string literal verbatim, honoring \' escapes
+                // and '' doubling, so a '>' inside it can't end the scan.
+                content.push(c);
+                self.advance();
+                while self.pos < self.input.len() {
+                    let sc = self.input[self.pos];
+                    content.push(sc);
+                    self.advance();
+                    if sc == '\\' && self.pos < self.input.len() {
+                        content.push(self.input[self.pos]);
+                        self.advance();
+                    } else if sc == '\'' {
+                        if self.peek_at(1) == Some('\'') {
+                            content.push('\'');
+                            self.advance();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                continue;
+            }
+            content.push(c);
+            self.advance();
+        }
+        Err(crate::core::Error::lexer(
+            line,
+            col,
+            "Unterminated element options",
+        ))
+    }
+
+    /// `nest` selects the scan mode: parser-rule brackets (rule args,
+    /// `returns`/`locals`/`catch` specs) may contain nested `[...]`
+    /// (e.g. `int[]`), while lexer char sets are flat — a `[` inside is
+    /// a literal member (e.g. `[\]\\[]`).
+    fn read_bracket_content(&mut self, nest: bool) -> String {
         let mut content = String::new();
         let mut depth = 1;
         while self.pos < self.input.len() && depth > 0 {
@@ -577,7 +741,7 @@ impl G4Lexer {
                         self.advance();
                     }
                 }
-                '[' => {
+                '[' if nest => {
                     depth += 1;
                     content.push(c);
                     self.advance();
@@ -931,8 +1095,11 @@ mod tests {
     }
 
     #[test]
-    fn test_nested_block_comment() {
-        let kinds = token_kinds("grammar /* outer /* inner */ outer */ Test;");
+    fn test_block_comment_does_not_nest() {
+        // ANTLR .g4 comments end at the first `*/`; a `/*` inside is just text.
+        // `outer */` after the close becomes stray tokens (invalid here), so
+        // test the clean case: two sequential comments.
+        let kinds = token_kinds("grammar /* outer /* inner */ Test;");
         assert_eq!(kinds, vec![
             G4TokenKind::Grammar,
             G4TokenKind::Id,
@@ -1179,6 +1346,35 @@ mod tests {
             .find(|t| t.kind == G4TokenKind::BracketContent)
             .unwrap();
         assert_eq!(content.text, r"a\]b");
+    }
+
+    #[test]
+    fn test_lexer_charset_with_literal_lbrack_is_flat() {
+        // In a lexer rule, `[` inside `[...]` is a literal member, not
+        // nesting — the set ends at the first unescaped `]`.
+        let tokens = G4Lexer::new(r"lexer grammar L; A: [\]\\[];")
+            .tokenize()
+            .unwrap();
+        let content = tokens
+            .iter()
+            .find(|t| t.kind == G4TokenKind::BracketContent)
+            .unwrap();
+        assert_eq!(content.text, r"\]\\[");
+    }
+
+    #[test]
+    fn test_parser_rule_brackets_still_nest() {
+        // Parser-rule brackets (args/returns/locals/catch) keep nesting so
+        // array types like `int[]` scan correctly.
+        let tokens = G4Lexer::new("grammar T; s returns [int[] x] : r[int[3] y]; r[ int z ]: 'a';")
+            .tokenize()
+            .unwrap();
+        let contents: Vec<_> = tokens
+            .iter()
+            .filter(|t| t.kind == G4TokenKind::BracketContent)
+            .map(|t| t.text.as_str())
+            .collect();
+        assert_eq!(contents, vec!["int[] x", "int[3] y", " int z "]);
     }
 
     // --- misc tokens ---------------------------------------------------------

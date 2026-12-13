@@ -121,12 +121,16 @@ cargo install --path .      # from a checkout
 ## CLI Reference
 
 ```bash
-pargen generate -g grammar.g4 -l <lang> -o output/   # lang: rust, go, typescript, python, java, c, cpp, treesitter
-pargen check -g grammar.g4                          # validate without generating
-pargen parse -g grammar.g4 -f input.txt             # parse text (--format tree|tokens; needs rustc)
+pargen generate -g grammar.g4 -l <lang> -o output/ [--lib dir]...   # lang: rust, go, typescript, python, java, c, cpp, treesitter
+pargen check -g grammar.g4 [--lib dir]...                          # validate without generating
+pargen parse -g grammar.g4 -f input.txt [--lib dir]...             # parse text (--format tree|tokens; needs rustc)
 pargen init -n MyGrammar -o ./myproject             # scaffold a new grammar
 pargen-mcp                                          # MCP server (stdio) for AI assistants
 ```
+
+`--lib <dir>` (repeatable) adds grammar search paths for `import`/`tokenVocab`
+dependencies — the equivalent of ANTLR's `-lib`. Deps are looked up next to the
+grammar first, then in each `--lib` dir; `.tokens` vocab files are supported.
 
 ## Architecture
 

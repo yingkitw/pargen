@@ -227,7 +227,7 @@ strip = true
 - [x] 28. Lexer engine port (Go/TS/Python/Java/C++/C): same backtracking matcher architecture as Rust — longest-match alt-set dispatchers, recursive seq matchers, checkpoint-quantifier backtracking, blk matchers, implicit-literal matchers, per-mode dispatch with mode commands. Per-target idioms (pair-returns, discriminated unions, tuples, LexResult holders, XLexResult out-struct). `lexer_matcher` disambiguates snake_case collisions (found via CLexer.g4). Verified: JSON.g4 + Mode.g4 functional on all 7 targets; CLexer.g4 compile-clean all 7 + Go tokenizes real C. 218 tests.
 - [x] 26. Parser dispatch parity (all 7 imperative targets): `parse<R>Alt<j>` attempt fns + ordered-backtracking dispatcher with token-cursor save/restore and best-error reporting; `blk<N>` block matchers fix `Optional`/`ZeroOrMore`/`OneOrMore`/`Group` alternative choice (was broken in every target); C uses `p->failed` flag instead of exceptions. Fixed latent compile bugs in Java/C/C++/C++ lexers+enum (`!= null`, `csMatch` preds, `NULLKw`, C forward decls + `char_in_range` ordering). Java8Parser compiles for Rust/C++/C; JSON.g4 parses real JSON. 212 tests.
 
-**Test Summary**: 280 tests passing
+**Test Summary**: 284 tests passing
 - 35 lexer unit tests (includes 1 proptest property + 4 recovery)
 - 54 parser unit tests (includes 5 recovery + 5 mode parsing + ANTLR4 syntax coverage)
 - 7 left-recursion unit tests
@@ -285,7 +285,7 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 - [ ] **WASM codegen target** — Enable browser-based grammar playgrounds (competitive with Ohm.js / Peggy).
 - [ ] **Swift / C# codegen targets** — ANTLR's strongest ecosystems beyond what pargen already covers.
 - [ ] **Grammar diff / migration tool** — Convert between ANTLR4 and Tree-sitter grammars bidirectionally (pargen already does ANTLR → Tree-sitter one-way).
-- [ ] **grammars-v4 conformance corpus** — Run `pargen check`/`generate` over the antlr/grammars-v4 collection and track per-grammar success rate. The same corpus ANTLR itself is tested against — the strongest real-world compatibility signal pargen can produce, and it feeds directly into benchmark comparisons.
+- [x] **grammars-v4 conformance corpus** — Done (2026-11-01): `pargen check` over the full grammars-v4 cache (~1131 `.g4` files, `archive/pargen2/grammars-v4-cache`) now passes **1109**, fails 22 (11 unique). Remaining failures are invalid-ANTLR files (`(:` blocks, `options=` labels, negative-test LexerElementLabel) or deps needing `--lib`. Drove 7 ANTLR4-compliance fixes: non-nesting block comments, `//` comments in action blocks, context-aware `[...]` scanning (flat charsets vs nested arg brackets), rule-level `options {}` (incl. action values), `<...>` element options, `channel(N)` int args, post-`;` `catch`/`finally` exception groups, rule-invocation args `r[...]` (parsed+discarded), scoped-action keyword fix. Also added `--lib <dir>` dep search (ANTLR `-lib`) + `.tokens` vocab support.
 - [ ] **Resource limits in generated parsers** — SyntaxIR ships compute/nesting limits and cancellation on by default. Pargen's recursive-descent output can stack-overflow on deeply nested input (`expr: '(' expr ')'` with 10k parens). A configurable depth cap (error, not crash) is cheap insurance for untrusted input.
 - [ ] **Error-tolerant partial CST** — Tree-sitter produces a tree for *any* input (error nodes); pargen's generated parsers return `Err` on first failure. A tolerant mode emitting a partial CST through errors would open editor-adjacent uses without requiring the tree-sitter target. (Distinct from the `.g4` front-end recovery already shipped.)
 
@@ -306,7 +306,7 @@ Evidence-based scoring (0–5 per dimension, /30 total). Measured via `cargo llv
 
 | Dimension | Score | Evidence |
 |---|---|---|
-| Correctness & coverage | 4→5 | 280 tests green. Coverage now: `ast.rs` 96.5%, `lexer.rs` 87.7%, `parser.rs` 79.7%, `mcp.rs` 90.6%, `main.rs` 82.6% regions. Added 27 unit tests for grammar front-end helpers (charset_char escapes, rule modifiers/clauses, action scopes, charset/command helpers, string-literal + action-block lexing, bracket depth). Bug found+fixed: `@parser::members`-style scoped actions rejected `parser`/`lexer` keyword scopes in both strict and recover parse paths |
+| Correctness & coverage | 4→5 | 284 tests green. grammars-v4 corpus: 1109/1131 `check` pass (was ~86 fails → 22, all invalid-ANTLR or `--lib`-resolvable). ANTLR4 front-end compliance pass added rule options, element options, exception groups, rule args, `.tokens` vocabs, `--lib` dirs |
 | Generated-code fidelity | 3 → **5** | Was: compile-checked all 8 targets but only Rust functionally run. Fixed this iteration: `tests/functional_check.rs` runs generated parsers in Go/TS/Python/Java/C/C++ (Rust via `pargen parse` test) — all accept valid + reject invalid input |
 | Maintainability | 3→4 | `cargo clippy --fix` + 2 manual fixes → **0 warnings** (was ~72: useless_format ×37, collapsible_if, map_or, ?-operator). Also removed a dead `*tok == ...` comparison in rust.rs token enum gen. Codegen files still 1000–1400 lines each |
 | Docs alignment | 5 | Full md audit this session + `tests/docs_sync.rs` guard |
