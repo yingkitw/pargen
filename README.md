@@ -94,7 +94,7 @@ pargen init -n MyGrammar -o ./myproject
 - **Error recovery & multi-error reporting** — Continues parsing past errors and reports every diagnostic at once
 - **Lexer modes** — `mode NAME;` blocks (default + named) with `pushMode` / `popMode` / `mode` commands
 - **Visitor / listener** — Rust target emits `<Name>Visitor` / `<Name>Listener` traits plus `walk_*` tree-walkers
-- **MCP server** — `pargen-mcp` binary with 5 tools for AI integration
+- **MCP server** — `pargen-mcp` binary with 6 tools for AI integration
 - **Structured logging** — `tracing`-based output with `RUST_LOG` support
 
 ## Supported Target Languages

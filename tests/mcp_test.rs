@@ -5,6 +5,7 @@
 
 use pargen::mcp::{
     GenerateCodeRequest, GetGrammarInfoRequest, LanguageInfo, ParseGrammarRequest,
+    VisualizeGrammarRequest,
     PargenServer, ValidateGrammarRequest, ListTargetLanguagesRequest,
 };
 use rmcp::handler::server::wrapper::Parameters;
@@ -184,4 +185,38 @@ fn request_types_deserialize_with_defaults() {
     let req: ParseGrammarRequest =
         serde_json::from_str(r#"{"grammar_text": "grammar G;"}"#).unwrap();
     assert_eq!(req.filename, "grammar.g4");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn generate_code_treesitter_includes_highlights() {
+    let result = server()
+        .generate_code(Parameters(GenerateCodeRequest {
+            grammar_text: GRAMMAR.to_string(),
+            target_language: "treesitter".to_string(),
+        }))
+        .await
+        .expect("generate_code should not error");
+    let json = json_payload(&result);
+    let extra = json["extra_files"].as_object().expect("extra_files should be an object");
+    assert!(
+        extra.contains_key("calc_highlights.scm"),
+        "treesitter generate should include highlights.scm, got keys: {:?}",
+        extra.keys().collect::<Vec<_>>()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn visualize_grammar_returns_html() {
+    let result = server()
+        .visualize_grammar(Parameters(VisualizeGrammarRequest {
+            grammar_text: GRAMMAR.to_string(),
+        }))
+        .await
+        .expect("visualize_grammar should not error");
+    let json = json_payload(&result);
+    assert_eq!(json["success"], true);
+    assert_eq!(json["grammar_name"], "Calc");
+    let html = json["html"].as_str().unwrap();
+    assert!(html.contains("<h1>Calc</h1>"));
+    assert!(html.contains("class=\"el rule\""));
 }

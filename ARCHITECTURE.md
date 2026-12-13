@@ -499,10 +499,10 @@ Tests are organized by scope:
 | `tests/compile_check.rs` | 1 | Generates a feature-rich grammar (charsets, fragments, escapes, skip, modes, implicit literals, blocks, trial dispatch) in all 8 targets and compile-checks each with the real toolchain (`rustc`, `go build`, `tsc --strict`, `py_compile`, `javac`, `gcc`, `g++`, `node --check`); skips silently when a toolchain is absent |
 | `tests/docs_sync.rs` | 1 | Asserts every `SUPPORTED_LANGUAGES` entry and its file extension is documented in SPEC.md's target table |
 | `tests/functional_check.rs` | 6 | Compiles AND runs a generated parser per imperative target (Go `go build`+run, TS `tsc`+`node`, Python `py_compile`-style driver, Java `javac`+`java`, C `gcc`+run, C++ `g++`+run); asserts valid input parses (`PARSE_OK`) and invalid input is rejected (`PARSE_ERR`). Rust covered by `test_parse_cli_end_to_end`. Skips per missing toolchain |
-| `tests/mcp_test.rs` | 11 | Calls each MCP tool method directly (no transport) and asserts on the JSON payloads; verifies `list_target_languages` matches `SUPPORTED_LANGUAGES`. Regression-guards the `Parameters<()>` → null inputSchema panic that crashed `pargen-mcp` on startup |
+| `tests/mcp_test.rs` | 13 | Calls each MCP tool method directly (no transport) and asserts on the JSON payloads; verifies `list_target_languages` matches `SUPPORTED_LANGUAGES`. Regression-guards the `Parameters<()>` → null inputSchema panic that crashed `pargen-mcp` on startup |
 | `tests/cli_test.rs` | 16 | End-to-end `pargen` binary tests via `CARGO_BIN_EXE_pargen`: `generate`/`init`/`check`/`parse` happy paths and error paths (bad lang, broken grammar, mutually exclusive `-i`/`-f`, missing input, unknown format, PATH-less rustc lookup). `parse` compile paths gated on rustc |
 
-**291 tests total**, all run with `cargo test`.
+**293 tests total**, all run with `cargo test`.
 
 ---
 
@@ -564,13 +564,14 @@ Codegen is ~58× slower than parsing — the dominant cost is `String` allocatio
 
 ## MCP Server (`pargen-mcp`)
 
-The `src/mcp.rs` module exposes five tools over stdio transport:
+The `src/mcp.rs` module exposes six tools over stdio transport:
 
 | Tool | Purpose |
 |------|---------|
 | `parse_grammar` | Parse grammar text, return AST summary |
 | `validate_grammar` | Parse + analyze, return diagnostics |
-| `generate_code` | Full pipeline to any target language |
+| `generate_code` | Full pipeline to any target language (includes `extra_files` companions like tree-sitter `highlights.scm`) |
+| `visualize_grammar` | Self-contained HTML grammar browser |
 | `get_grammar_info` | Detailed rule lists and options |
 | `list_target_languages` | List all 8 supported targets |
 

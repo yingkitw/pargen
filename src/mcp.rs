@@ -76,6 +76,13 @@ pub struct GetGrammarInfoRequest {
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct ListTargetLanguagesRequest {}
 
+/// Request for visualize_grammar tool
+#[derive(Serialize, Deserialize, JsonSchema)]
+pub struct VisualizeGrammarRequest {
+    /// The grammar text to render
+    pub grammar_text: String,
+}
+
 /// Response item for list_target_languages
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct LanguageInfo {
@@ -180,12 +187,41 @@ impl PargenServer {
             .map_err(|e| McpError::invalid_params(format!("{}", e), None))?;
 
         let code = generator.generate(&processed);
+        // Companion files (e.g. tree-sitter highlights.scm) ride along so
+        // MCP clients get the complete output set, not just the main file.
+        let extra_files: serde_json::Map<String, serde_json::Value> = generator
+            .extra_files(&processed)
+            .into_iter()
+            .map(|(filename, content)| (filename, serde_json::Value::String(content)))
+            .collect();
 
         let result = serde_json::json!({
             "success": true,
             "code": code,
+            "extra_files": extra_files,
             "grammar_name": processed.grammar.name,
             "target_language": params.0.target_language
+        });
+
+        Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
+    }
+
+    /// Render a grammar as a self-contained HTML documentation page
+    #[tool(description = "Generate an HTML grammar browser (styled rule/alternative view) from a grammar specification")]
+    pub async fn visualize_grammar(
+        &self,
+        params: Parameters<VisualizeGrammarRequest>,
+    ) -> Result<CallToolResult, McpError> {
+        let grammar = crate::parse_grammar_source(&params.0.grammar_text)
+            .map_err(|e| McpError::invalid_params(format!("Parse error: {}", e), None))?;
+
+        let processed = ProcessedGrammar::process(grammar)
+            .map_err(|e| McpError::internal_error(format!("Analysis error: {}", e), None))?;
+
+        let result = serde_json::json!({
+            "success": true,
+            "html": crate::html_doc::generate(&processed),
+            "grammar_name": processed.grammar.name,
         });
 
         Ok(CallToolResult::success(vec![ContentBlock::json(result)?]))
