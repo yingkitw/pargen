@@ -1,12 +1,12 @@
 //! C lexer-side emitters: token types, the lexer,
 //! altset/sequence block matchers, implicit-literal matchers, and mode
 //! dispatch. Split from `c.rs` — regenerate both halves together.
+use super::DispatchCand;
 
 
 use crate::analysis::ProcessedGrammar;
-use crate::codegen::{channel_expr, collect_alt_blocks, escape_string, lexer_matcher, resolve_lexer_ref, snake_case, };
+use crate::codegen::{channel_expr, collect_alt_blocks, escape_string, lexer_matcher, resolve_lexer_ref, snake_case };
 use crate::grammar::ast::*;
-use super::DispatchCand;
 
 pub(super) fn gen_token_enum(w: &mut crate::codegen::CodeWriter, name: &str, tokens: &[String], pg: &ProcessedGrammar) {
     w.line("typedef enum {");

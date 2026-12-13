@@ -1,11 +1,11 @@
 //! GO parser-side emitters: CST node, parser struct,
 //! rule/alt/block fns, entry point, and errors. Split from `go.rs`.
-use super::{DEFAULT_MAX_DEPTH};
+use super::DEFAULT_MAX_DEPTH;
 
 
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
-use crate::codegen::{collect_alt_blocks, escape_string, pascal_case, };
+use crate::codegen::{collect_alt_blocks, escape_string, pascal_case };
 use crate::codegen::needs_alt_trials;
 use crate::grammar::ast::*;
 

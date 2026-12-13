@@ -1,11 +1,11 @@
 //! TYPESCRIPT parser-side emitters: CST node, parser struct,
 //! rule/alt/block fns, entry point, and errors. Split from `typescript.rs`.
-use super::{DEFAULT_MAX_DEPTH};
+use super::DEFAULT_MAX_DEPTH;
 
 
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
-use crate::codegen::{collect_alt_blocks, eof_aware_token, escape_string, pascal_case, };
+use crate::codegen::{collect_alt_blocks, eof_aware_token, escape_string, pascal_case };
 use crate::grammar::ast::*;
 
 pub(super) fn gen_node(w: &mut crate::codegen::CodeWriter, name: &str, _pg: &ProcessedGrammar) {

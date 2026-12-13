@@ -1,12 +1,12 @@
 //! C parser-side emitters: CST node, parser struct,
 //! rule/alt/block fns, entry point, and errors. Split from `c.rs`.
+use super::DEFAULT_MAX_DEPTH;
 
 
 use crate::analysis::ProcessedGrammar;
 use crate::analysis::first_follow::string_literal_to_token_name;
-use crate::codegen::{collect_alt_blocks, snake_case, };
+use crate::codegen::{collect_alt_blocks, snake_case };
 use crate::grammar::ast::*;
-use super::DEFAULT_MAX_DEPTH;
 
 pub(super) fn gen_node_struct(w: &mut crate::codegen::CodeWriter, name: &str) {
     w.line(&format!("typedef struct {}Node {{", name));
