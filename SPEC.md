@@ -14,7 +14,7 @@
 
 ## Non-Goals
 
-- Full ANTLR4 feature parity. Specifically: semantic predicate *enforcement* is detected and reported but not executed at runtime.
+- Full ANTLR4 feature parity. Specifically: `{ ... }` *actions* are still no-ops in generated parsers (only `{ ... }?` predicates are enforced).
 - Incremental or error-tolerant parsing in generated parsers.
 - Building a full compiler pipeline (type checking, optimization, code emission beyond parsers).
 - Visitor/listener generation for the non-Rust targets (the Rust target emits them; see below).
@@ -25,7 +25,7 @@
 |---|---|
 | Lexer modes (`mode NAME;`) | Implemented in all 7 imperative targets (Rust/Go/TypeScript/Python/Java/C/C++) with a real mode stack. Tree-sitter has no mode concept — its `grammar.js` is a token DSL. |
 | Visitor / listener traits | Implemented in the Rust target only. |
-| Semantic predicates (`{ ... }?`) | Detection + reporting only. Not enforced at runtime in any target. |
+| Semantic predicates (`{ ... }?`) | Enforced in all 7 imperative targets: a false predicate fails the alternative (trial dispatch tries the next). Source is emitted verbatim — must be a boolean expression in the target language. `{ ... }` actions remain no-ops. |
 | Lexer channels (`-> channel(NAME)`) | Routed in all 7 imperative targets: tokens carry a channel index, the lexer stamps `-> channel(X)` results, and the parser skips off-channel tokens (off-channel tokens remain in the raw stream for tooling). Tree-sitter has no channel concept. |
 | Grammar `import` / `tokenVocab` | Resolved recursively via `resolve_grammar_deps_with_libs` — sibling `.g4` files first, then `--lib` dirs (ANTLR `-lib` equivalent); `.tokens` vocab files are supported for `tokenVocab`. CLI `generate`/`check`/`parse` only (MCP takes grammar text). |
 
@@ -72,7 +72,7 @@ The C and C++ targets emit a single header-only file containing both the lexer a
 
 ## Quality Bar
 
-- All changes must pass `cargo test` (currently 289 tests).
+- All changes must pass `cargo test` (currently 295 tests).
 - New codegen targets require integration tests in `tests/`.
 - New lexer/parser behavior requires unit tests alongside the component.
 - Public API changes must be reflected in `README.md` and `ARCHITECTURE.md`.

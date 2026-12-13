@@ -806,3 +806,30 @@ fn test_codegen_channel_routing_all_targets() {
         }
     }
 }
+
+#[test]
+fn test_codegen_semantic_predicates_all_targets() {
+    // `{ expr }?` predicates are enforced: a false predicate fails the
+    // alternative (trial dispatch then tries the next one).
+    let grammar = parse_grammar_source(
+        "grammar Pred;\ns: 'a' { self.pos >= 0 }? 'b' | 'a' 'c';\n",
+    )
+    .unwrap();
+
+    let cases: &[(&str, &str, &str)] = &[
+        ("rust", "pred_parser.rs", "if !(self.pos >= 0)"),
+        ("go", "pred_parser.go", "if !(self.pos >= 0)"),
+        ("typescript", "pred_parser.ts", "if (!(self.pos >= 0))"),
+        ("python", "pred_parser.py", "if not (self.pos >= 0)"),
+        ("java", "pred_parser.java", "if (!(self.pos >= 0))"),
+        ("cpp", "pred_parser.hpp", "if (!(self.pos >= 0))"),
+        ("c", "pred_parser.h", "if (!(self.pos >= 0))"),
+    ];
+
+    for (lang, file, guard) in cases {
+        let temp_dir = tempfile::tempdir().unwrap();
+        generate(grammar.clone(), lang, temp_dir.path().to_str().unwrap()).unwrap();
+        let content = std::fs::read_to_string(temp_dir.path().join(file)).unwrap();
+        assert!(content.contains(guard), "{}: missing `{}`", lang, guard);
+    }
+}

@@ -530,6 +530,7 @@ pub enum SimpleParseError {
     UnexpectedToken(SimpleTokenKind, String, usize, usize),
     NoRules,
     DepthLimit(usize),
+    PredicateFailed(String),
     LexError(SimpleLexError),
 }
 
@@ -539,6 +540,7 @@ impl fmt::Display for SimpleParseError {
             SimpleParseError::UnexpectedToken(kind, text, line, col) => write!(f, "Unexpected token '{}' ('{}') at line {} col {}", kind, text, line, col),
             SimpleParseError::NoRules => write!(f, "No parser rules defined"),
             SimpleParseError::DepthLimit(limit) => write!(f, "Maximum parse depth {} exceeded", limit),
+            SimpleParseError::PredicateFailed(src) => write!(f, "Predicate failed: {}", src),
             SimpleParseError::LexError(e) => write!(f, "lexer error: {}", e),
         }
     }

@@ -426,7 +426,11 @@ fn gen_seq_element(
 ) {
     let ret_cont = format!("return {};", cont);
     match &elem.kind {
-        ElementKind::Action(_) | ElementKind::Predicate(_) => {
+        ElementKind::Action(_) => {
+            w.line(&ret_cont);
+        }
+        ElementKind::Predicate(src) => {
+            w.line(&format!("if (!({})) {{ return 0; }}", src));
             w.line(&ret_cont);
         }
         ElementKind::StringLiteral(s) => {
@@ -1318,6 +1322,17 @@ fn gen_parse_elements(
                     w.dedent();
                     w.line("}");
                 }
+            }
+            ElementKind::Predicate(src) => {
+                w.line(&format!("if (!({})) {{", src));
+                w.indent();
+                w.line("p->failed = 1;");
+                w.line(&format!("{}Token* cur = parser_current(p);", name));
+                w.line("p->err_line = cur->line;");
+                w.line("p->err_col = cur->col;");
+                w.line(&format!("{}_node_free(node); return NULL;", prefix));
+                w.dedent();
+                w.line("}");
             }
             _ => {}
         }

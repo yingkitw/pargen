@@ -374,7 +374,13 @@ fn gen_seq_element(
     block_ids: &std::collections::HashMap<usize, usize>,
 ) {
     match &elem.kind {
-        ElementKind::Action(_) | ElementKind::Predicate(_) => {
+        ElementKind::Action(_) => {
+            w.line(cont);
+        }
+        ElementKind::Predicate(src) => {
+            // Semantic predicate: evaluate the embedded expression; false
+            // means this alternative is not viable.
+            w.line(&format!("if !({}) {{ return false; }}", src));
             w.line(cont);
         }
         ElementKind::StringLiteral(s) => {
@@ -1315,7 +1321,14 @@ fn gen_parse_elements(
                 w.dedent();
                 w.line("}");
             }
-            ElementKind::Action(_) | ElementKind::Predicate(_) => {}
+            ElementKind::Action(_) => {}
+            ElementKind::Predicate(src) => {
+                w.line(&format!("if !({}) {{", src));
+                w.indent();
+                w.line(&format!("return Err({}ParseError::PredicateFailed({:?}.to_string()));", name, src));
+                w.dedent();
+                w.line("}");
+            }
             ElementKind::Range(_, _) | ElementKind::CharSet(_) | ElementKind::Not(_) => {}
         }
     }
@@ -1550,6 +1563,7 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.line(&format!("UnexpectedToken({}TokenKind, String, usize, usize),", name));
     w.line("NoRules,");
     w.line("DepthLimit(usize),");
+    w.line("PredicateFailed(String),");
     w.line(&format!("LexError({}LexError),", name));
     w.dedent();
     w.line("}");
@@ -1564,6 +1578,7 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.line(&format!("{}ParseError::UnexpectedToken(kind, text, line, col) => write!(f, \"Unexpected token '{{}}' ('{{}}') at line {{}} col {{}}\", kind, text, line, col),", name));
     w.line(&format!("{}ParseError::NoRules => write!(f, \"No parser rules defined\"),", name));
     w.line(&format!("{}ParseError::DepthLimit(limit) => write!(f, \"Maximum parse depth {{}} exceeded\", limit),", name));
+    w.line(&format!("{}ParseError::PredicateFailed(src) => write!(f, \"Predicate failed: {{}}\", src),", name));
     w.line(&format!("{}ParseError::LexError(e) => write!(f, \"lexer error: {{}}\", e),", name));
     w.dedent();
     w.line("}");

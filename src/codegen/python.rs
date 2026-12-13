@@ -300,7 +300,11 @@ fn gen_seq_element(
 ) {
     let ret_cont = format!("return {};", cont);
     match &elem.kind {
-        ElementKind::Action(_) | ElementKind::Predicate(_) => {
+        ElementKind::Action(_) => {
+            w.line(&ret_cont);
+        }
+        ElementKind::Predicate(src) => {
+            w.line(&format!("if not ({}): return False", src));
             w.line(&ret_cont);
         }
         ElementKind::StringLiteral(s) => {
@@ -1032,6 +1036,13 @@ fn gen_parse_elements(
                     w.line("raise ValueError(f'Unexpected token {cur.kind} at line {cur.line}')");
                     w.dedent();
                 }
+            }
+            ElementKind::Predicate(src) => {
+                w.line(&format!(
+                    "if not ({}): raise ValueError(\"Predicate failed: {}\")",
+                    src,
+                    escape_string(src)
+                ));
             }
             _ => {}
         }
