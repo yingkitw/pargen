@@ -23,7 +23,8 @@ src/
 │   └── mod.rs      — re-exports
 ├── grammar/
 │   ├── ast.rs      — Grammar, Rule, Alternative, Element, ElementKind, CharSetDef, etc.
-│   ├── lexer.rs    — G4Lexer: tokenizes ANTLR4 source into G4TokenKind stream
+│   ├── lexer.rs    — G4Lexer: tokenize/tokenize_recover drivers + token types
+│   │   └── lexer/readers.rs — per-token scanners (literals, actions, options, symbols)
 │   ├── parser.rs   — G4Parser: strict recursive-descent parser producing Grammar AST
 │   │   └── parser/recover.rs — error-recovery path (diagnostics + partial grammars)
 │   └── mod.rs      — re-exports
