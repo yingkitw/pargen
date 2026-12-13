@@ -35,6 +35,7 @@ impl CodeGenerator for GoGenerator {
         gen_lexer(&mut w, name, pg);
         gen_node(&mut w, name, pg);
         gen_parser(&mut w, name, pg);
+        gen_parse_input(&mut w, name);
         gen_errors(&mut w, name);
 
         w.to_string()
@@ -916,7 +917,7 @@ fn gen_parser_rule_fn(
     } else {
         w.line("switch p.current().Kind {");
         w.indent();
-        for (i, alt) in rule.alternatives.iter().enumerate() {
+        for alt in &rule.alternatives {
             let first_elem = alt.elements.first();
             let match_arm = if let Some(elem) = first_elem {
                 match &elem.kind {
@@ -933,11 +934,7 @@ fn gen_parser_rule_fn(
                 "default:".to_string()
             };
 
-            if i == rule.alternatives.len() - 1 && match_arm != "default:" {
-                w.line("default:");
-            } else {
-                w.line(&match_arm);
-            }
+            w.line(&match_arm);
             w.indent();
             gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line("return node, nil");
@@ -1159,6 +1156,25 @@ fn gen_parse_elements(
             _ => {}
         }
     }
+}
+
+/// Emit the one-call convenience entry point: lex `input`, then parse
+/// the resulting token stream.
+fn gen_parse_input(w: &mut super::CodeWriter, name: &str) {
+    w.line(&format!("// Parse{} lexes and parses input in one call.", name));
+    w.line(&format!("func Parse{}(input string) (*{}Node, error) {{", name, name));
+    w.indent();
+    w.line(&format!("lexer := New{}Lexer(input)", name));
+    w.line("tokens, err := lexer.Tokenize()");
+    w.line("if err != nil {");
+    w.indent();
+    w.line("return nil, err");
+    w.dedent();
+    w.line("}");
+    w.line(&format!("return New{}Parser(tokens).Parse()", name));
+    w.dedent();
+    w.line("}");
+    w.blank();
 }
 
 fn gen_errors(w: &mut super::CodeWriter, name: &str) {

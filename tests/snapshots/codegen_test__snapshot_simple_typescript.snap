@@ -346,3 +346,9 @@ private match_i_d_alt0(idx: number): boolean {
     }
 
   }
+
+  /** Parse `input` end-to-end: run the lexer, then the parser. */
+  export function parseSimple(input: string): SimpleNode {
+    const tokens = new SimpleLexer(input).tokenize();
+    return new SimpleParser(tokens).parse();
+  }

@@ -322,6 +322,13 @@ public class SimpleParser {
         return parseStart();
     }
 
+    /** Parse `input` end-to-end: run the lexer, then the parser. */
+    public static SimpleNode parseInput(String input) {
+        SimpleLexer lexer = new SimpleLexer(input);
+        List<SimpleToken> tokens = lexer.tokenize();
+        return new SimpleParser(tokens).parse();
+    }
+
     private SimpleToken current() {
         return pos < tokens.size() ? tokens.get(pos) : tokens.get(tokens.size() - 1);
     }

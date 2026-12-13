@@ -19,6 +19,7 @@ pub struct ProcessedGrammar {
 impl ProcessedGrammar {
     pub fn process(grammar: Grammar) -> Result<Self> {
         let (implicit_tokens, implicit_literals) = Self::collect_implicit_tokens(&grammar);
+        Self::validate_lexer_commands(&grammar, &implicit_tokens)?;
         let first_sets = compute_first_sets(&grammar, &implicit_tokens);
         let follow_sets = compute_follow_sets(&grammar, &first_sets, &implicit_tokens);
         let transformed_rules = eliminate_left_recursion(&grammar.rules.iter().filter(|r| r.is_parser_rule()).cloned().collect::<Vec<_>>());
@@ -64,6 +65,37 @@ impl ProcessedGrammar {
             .iter()
             .find(|(n, _)| n == token_name)
             .map(|(_, l)| l.as_str())
+    }
+
+    /// `-> type(X)` must name a real token type — a lexer rule, a
+    /// `tokens { ... }` spec, or an implicit literal token. Anything
+    /// else would emit a reference to a nonexistent enum variant in
+    /// every target. Mode/channel command args need no validation:
+    /// undeclared modes and channels are auto-collected.
+    fn validate_lexer_commands(grammar: &Grammar, implicit_tokens: &[String]) -> Result<()> {
+        let mut valid: HashSet<&str> = grammar
+            .token_specs
+            .iter()
+            .map(String::as_str)
+            .collect();
+        valid.extend(grammar.lexer_rules().iter().map(|r| r.name.as_str()));
+        valid.extend(implicit_tokens.iter().map(String::as_str));
+
+        for rule in grammar.lexer_rules() {
+            for cmd in &rule.commands {
+                if cmd.name == "type"
+                    && let Some(arg) = &cmd.arg
+                    && !valid.contains(arg.as_str())
+                {
+                    anyhow::bail!(
+                        "lexer rule {}: `-> type({})` names an unknown token type",
+                        rule.name,
+                        arg
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     fn collect_implicit_tokens(grammar: &Grammar) -> (Vec<String>, Vec<(String, String)>) {

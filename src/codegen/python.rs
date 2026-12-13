@@ -29,6 +29,7 @@ impl CodeGenerator for PythonGenerator {
         gen_lexer_class(&mut w, name, pg);
         gen_node_class(&mut w, name, pg);
         gen_parser_class(&mut w, name, pg);
+        gen_parse_input(&mut w, name);
 
         w.to_string()
     }
@@ -639,6 +640,18 @@ fn gen_node_class(w: &mut super::CodeWriter, name: &str, _pg: &ProcessedGrammar)
     w.line(&format!("children: List[{}Node] = field(default_factory=list)", name));
     w.line("text: Optional[str] = None");
     w.line(&format!("token_kind: Optional[{}TokenKind] = None", name));
+    w.dedent();
+    w.blank();
+}
+
+/// Emit the one-call convenience entry point: lex `input`, then parse
+/// the resulting token stream.
+fn gen_parse_input(w: &mut super::CodeWriter, name: &str) {
+    w.line("\"\"\"Parse `input` end-to-end: run the lexer, then the parser.\"\"\"");
+    w.line(&format!("def parse_{}(input: str) -> {}Node:", snake_case(name), name));
+    w.indent();
+    w.line(&format!("tokens = {}Lexer(input).tokenize()", name));
+    w.line(&format!("return {}Parser(tokens).parse()", name));
     w.dedent();
     w.blank();
 }

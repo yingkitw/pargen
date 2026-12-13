@@ -32,6 +32,7 @@ impl CodeGenerator for RustGenerator {
         gen_visitor(&mut w, name, pg);
         gen_listener(&mut w, name, pg);
         gen_walker(&mut w, name, pg);
+        gen_parse_input(&mut w, name);
         gen_error(&mut w, name);
 
         w.to_string()
@@ -1365,6 +1366,20 @@ fn gen_walker(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.blank();
 }
 
+/// Emit the one-call convenience entry point: lex `input`, then parse
+/// the resulting token stream.
+fn gen_parse_input(w: &mut super::CodeWriter, name: &str) {
+    w.line("/// Parse `input` end-to-end: run the lexer, then the parser.");
+    w.line(&format!("pub fn parse_input(input: &str) -> Result<{}Node, {}ParseError> {{", name, name));
+    w.indent();
+    w.line(&format!("let mut lexer = {}Lexer::new(input);", name));
+    w.line(&format!("let tokens = lexer.tokenize().map_err({}ParseError::LexError)?;", name));
+    w.line(&format!("{}Parser::new(tokens).parse()", name));
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
 fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.line("#[derive(Debug)]");
     w.line(&format!("pub enum {}LexError {{", name));
@@ -1399,6 +1414,7 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.indent();
     w.line(&format!("UnexpectedToken({}TokenKind, String, usize, usize),", name));
     w.line("NoRules,");
+    w.line(&format!("LexError({}LexError),", name));
     w.dedent();
     w.line("}");
     w.blank();
@@ -1411,6 +1427,7 @@ fn gen_error(w: &mut super::CodeWriter, name: &str) {
     w.indent();
     w.line(&format!("{}ParseError::UnexpectedToken(kind, text, line, col) => write!(f, \"Unexpected token '{{}}' ('{{}}') at line {{}} col {{}}\", kind, text, line, col),", name));
     w.line(&format!("{}ParseError::NoRules => write!(f, \"No parser rules defined\"),", name));
+    w.line(&format!("{}ParseError::LexError(e) => write!(f, \"lexer error: {{}}\", e),", name));
     w.dedent();
     w.line("}");
     w.dedent();

@@ -746,6 +746,16 @@ fn gen_parser_inner(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.line("}");
     w.blank();
 
+    w.line(&format!("/** Parse `input` end-to-end: run the lexer, then the parser. */"));
+    w.line(&format!("public static {}Node parseInput(String input) {{", name));
+    w.indent();
+    w.line(&format!("{}Lexer lexer = new {}Lexer(input);", name, name));
+    w.line(&format!("List<{}Token> tokens = lexer.tokenize();", name));
+    w.line(&format!("return new {}Parser(tokens).parse();", name));
+    w.dedent();
+    w.line("}");
+    w.blank();
+
     w.line(&format!("private {}Token current() {{", name));
     w.indent();
     w.line("return pos < tokens.size() ? tokens.get(pos) : tokens.get(tokens.size() - 1);");

@@ -17,6 +17,13 @@ pub trait CodeGenerator {
     fn generate(&self, grammar: &ProcessedGrammar) -> String;
 }
 
+/// Canonical target-language names, in display order. Aliases
+/// (`ts`, `py`, `c++`, `tree-sitter`) are accepted by `get_generator`
+/// but not listed here.
+pub const SUPPORTED_LANGUAGES: &[&str] = &[
+    "rust", "go", "typescript", "python", "java", "c", "cpp", "treesitter",
+];
+
 pub fn get_generator(lang: &str) -> Result<Box<dyn CodeGenerator>> {
     match lang {
         "rust" => Ok(Box::new(rust::RustGenerator)),
@@ -27,7 +34,11 @@ pub fn get_generator(lang: &str) -> Result<Box<dyn CodeGenerator>> {
         "c" => Ok(Box::new(c::CGenerator)),
         "cpp" | "c++" | "cplusplus" => Ok(Box::new(cpp::CppGenerator)),
         "treesitter" | "tree-sitter" => Ok(Box::new(treesitter::TreeSitterGenerator)),
-        _ => Err(anyhow!("Unsupported language: {}. Supported: rust, go, typescript, python, java, c, cpp, treesitter", lang)),
+        _ => Err(anyhow!(
+            "Unsupported language: {}. Supported: {}",
+            lang,
+            SUPPORTED_LANGUAGES.join(", ")
+        )),
     }
 }
 

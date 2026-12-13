@@ -414,6 +414,16 @@ func (l *SimpleLexer) match_i_d_alt0(idx int) bool {
 			return node, nil
 		}
 
+		// ParseSimple lexes and parses input in one call.
+		func ParseSimple(input string) (*SimpleNode, error) {
+			lexer := NewSimpleLexer(input)
+			tokens, err := lexer.Tokenize()
+			if err != nil {
+				return nil, err
+			}
+			return NewSimpleParser(tokens).Parse()
+		}
+
 		type SimpleLexError struct {
 			Msg  string
 			Line int

@@ -295,3 +295,9 @@ class SimpleParser:
         tok = self._expect(SimpleTokenKind.ID)
         node.children.append(SimpleNode(kind='Token', text=tok.text, token_kind=tok.kind))
         return node
+
+
+"""Parse `input` end-to-end: run the lexer, then the parser."""
+def parse_simple(input: str) -> SimpleNode:
+    tokens = SimpleLexer(input).tokenize()
+    return SimpleParser(tokens).parse()

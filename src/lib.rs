@@ -5,7 +5,7 @@ pub mod codegen;
 pub mod mcp;
 
 pub use core::{Error, Result, Diagnostic, DiagnosticSeverity, ErrorBag, SourceLocation};
-pub use core::{GrammarParser, SemanticAnalyzer, CodeGenerator};
+pub use core::CodeGenerator;
 pub use grammar::{Grammar, GrammarKind, Rule, RuleModifier, Alternative, Element, ElementKind, PredicateInfo, ChannelInfo};
 pub use analysis::ProcessedGrammar;
 

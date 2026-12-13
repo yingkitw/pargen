@@ -684,3 +684,36 @@ fn test_c_codegen_lexer_engine_structure() {
     assert!(content.contains("static void tryMatchModeDEFAULT_MODE(LexLexer* l, XLexResult* out)"), "expected dispatch fn");
     assert!(content.contains("const char* mode_stack[64]"), "expected mode stack");
 }
+
+#[test]
+fn test_parse_input_convenience_all_targets() {
+    let source = "grammar P;\nstart: 'a'+;\n";
+    let cases: &[(&str, &str, &str)] = &[
+        ("rust", "pub fn parse_input(input: &str) -> Result<PNode, PParseError>", "PParser::new(tokens).parse()"),
+        ("go", "func ParseP(input string) (*PNode, error)", "NewPParser(tokens).Parse()"),
+        ("typescript", "export function parseP(input: string): PNode", "new PParser(tokens).parse()"),
+        ("python", "def parse_p(input: str) -> PNode:", "PParser(tokens).parse()"),
+        ("java", "public static PNode parseInput(String input)", "new PParser(tokens).parse()"),
+        ("cpp", "static std::shared_ptr<PNode> parseInput(const std::string& input)", "parser.parse()"),
+        ("c", "PNode* p_parse_input(const char* input)", "p_parser_parse(&parser)"),
+    ];
+    for (lang, sig, body) in cases {
+        let grammar = parse_grammar_source(source).unwrap();
+        let temp_dir = tempfile::tempdir().unwrap();
+        generate(grammar, lang, temp_dir.path().to_str().unwrap()).unwrap();
+        let ext = match *lang {
+            "rust" => "rs", "go" => "go", "typescript" => "ts",
+            "python" => "py", "java" => "java", "cpp" => "hpp", _ => "h",
+        };
+        let content = std::fs::read_to_string(
+            temp_dir.path().join(format!("p_parser.{}", ext)),
+        )
+        .unwrap_or_else(|_| {
+            // file name derives from grammar name "P" -> p_parser
+            let entries: Vec<_> = std::fs::read_dir(temp_dir.path()).unwrap().collect();
+            std::fs::read_to_string(entries[0].as_ref().unwrap().path()).unwrap()
+        });
+        assert!(content.contains(sig), "{}: missing signature `{}`", lang, sig);
+        assert!(content.contains(body), "{}: missing body `{}`", lang, body);
+    }
+}

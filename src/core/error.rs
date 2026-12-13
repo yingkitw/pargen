@@ -19,7 +19,7 @@ pub enum Error {
     #[error("Code generation error: {0}")]
     Codegen(String),
 
-    #[error("Unsupported language: {0}. Supported: rust, go, typescript, python, java, c, cpp, treesitter")]
+    #[error("Unsupported language: {0}. Supported: {supported}", supported = crate::codegen::SUPPORTED_LANGUAGES.join(", "))]
     UnsupportedLanguage(String),
 
     #[error("Validation failed with {count} diagnostic(s)")]

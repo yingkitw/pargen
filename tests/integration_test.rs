@@ -633,3 +633,35 @@ fn test_resolve_missing_dependency_errors() {
     let err = pargen::resolve_grammar_deps(&mut grammar, dir.path()).unwrap_err();
     assert!(err.to_string().contains("NoSuchLexer"), "unexpected error: {}", err);
 }
+
+/// `-> type(X)` naming an undeclared token type is a grammar error, not
+/// silently-broken codegen (every target would emit a reference to a
+/// nonexistent enum variant).
+#[test]
+fn test_lexer_type_command_unknown_token_errors() {
+    let src = r#"grammar BadType;
+start: A;
+A: 'a';
+B: 'b' -> type(STRNUM);
+"#;
+    let grammar = pargen::parse_grammar_source(src).unwrap();
+    let err = pargen::analysis::ProcessedGrammar::process(grammar).unwrap_err();
+    assert!(
+        err.to_string().contains("unknown token type"),
+        "unexpected error: {}",
+        err
+    );
+}
+
+/// `-> type(X)` naming a real token type (including implicit literals)
+/// is accepted.
+#[test]
+fn test_lexer_type_command_known_token_ok() {
+    let src = r#"grammar GoodType;
+start: A 'x' B;
+A: 'a' -> type(B);
+B: 'b';
+"#;
+    let grammar = pargen::parse_grammar_source(src).unwrap();
+    pargen::analysis::ProcessedGrammar::process(grammar).unwrap();
+}

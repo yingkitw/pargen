@@ -20,7 +20,7 @@ enum Commands {
         #[arg(short, long, help = "Path to the .g4 grammar file")]
         grammar: PathBuf,
 
-        #[arg(short, long, help = "Target language (rust, go, typescript, python, java, c, cpp, treesitter)")]
+        #[arg(short, long, help = "Target language")]
         lang: String,
 
         #[arg(short, long, help = "Output directory", default_value = ".")]

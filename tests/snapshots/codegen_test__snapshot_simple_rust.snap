@@ -437,6 +437,13 @@ pub fn walk_simple_listen<L: SimpleListener + ?Sized>(listener: &mut L, node: &S
     }
 }
 
+/// Parse `input` end-to-end: run the lexer, then the parser.
+pub fn parse_input(input: &str) -> Result<SimpleNode, SimpleParseError> {
+    let mut lexer = SimpleLexer::new(input);
+    let tokens = lexer.tokenize().map_err(SimpleParseError::LexError)?;
+    SimpleParser::new(tokens).parse()
+}
+
 #[derive(Debug)]
 pub enum SimpleLexError {
     UnexpectedChar(char, usize, usize),
@@ -458,6 +465,7 @@ impl std::error::Error for SimpleLexError {}
 pub enum SimpleParseError {
     UnexpectedToken(SimpleTokenKind, String, usize, usize),
     NoRules,
+    LexError(SimpleLexError),
 }
 
 impl fmt::Display for SimpleParseError {
@@ -465,6 +473,7 @@ impl fmt::Display for SimpleParseError {
         match self {
             SimpleParseError::UnexpectedToken(kind, text, line, col) => write!(f, "Unexpected token '{}' ('{}') at line {} col {}", kind, text, line, col),
             SimpleParseError::NoRules => write!(f, "No parser rules defined"),
+            SimpleParseError::LexError(e) => write!(f, "lexer error: {}", e),
         }
     }
 }

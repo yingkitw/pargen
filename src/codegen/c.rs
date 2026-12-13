@@ -41,6 +41,7 @@ impl CodeGenerator for CGenerator {
 
         gen_lexer_impl(&mut w, name, pg);
         gen_parser_impl(&mut w, name, pg);
+        gen_parse_input_c(&mut w, name, pg);
 
         w.to_string()
     }
@@ -940,6 +941,29 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.line("free(node->kind);");
     w.line("if (node->text) free(node->text);");
     w.line("free(node);");
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
+/// Emit the one-call convenience entry point: lex `input`, then parse
+/// the resulting token stream. Frees the token array afterwards —
+/// parse nodes copy token text, so the stream is no longer needed.
+fn gen_parse_input_c(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
+    let prefix = snake_case(name);
+    let _ = pg;
+    w.line(&format!("/* === {} parse_input === */", name));
+    w.line(&format!("{}Node* {}_parse_input(const char* input) {{", name, prefix));
+    w.indent();
+    w.line(&format!("{}Lexer lexer = {}_lexer_new(input);", name, prefix));
+    w.line("int count = 0;");
+    w.line(&format!("{}Token* tokens = {}_lexer_tokenize(&lexer, &count);", name, prefix));
+    w.line("if (!tokens) { return NULL; }");
+    w.line(&format!("{}Parser parser = {}_parser_new(tokens, count);", name, prefix));
+    w.line(&format!("{}Node* node = {}_parser_parse(&parser);", name, prefix));
+    w.line("for (int i = 0; i < count; i++) { free(tokens[i].text); }");
+    w.line("free(tokens);");
+    w.line("return node;");
     w.dedent();
     w.line("}");
     w.blank();

@@ -305,6 +305,14 @@ class SimpleLexer {
                 return parseStart();
             }
 
+            /// Parse `input` end-to-end: run the lexer, then the parser.
+            static std::shared_ptr<SimpleNode> parseInput(const std::string& input) {
+                SimpleLexer lexer(input);
+                auto tokens = lexer.tokenize();
+                SimpleParser parser(tokens);
+                return parser.parse();
+            }
+
         private:
             std::vector<SimpleToken> tokens_;
             size_t pos_;

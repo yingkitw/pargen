@@ -426,3 +426,16 @@ void simple_node_free(SimpleNode* node) {
     if (node->text) free(node->text);
     free(node);
 }
+
+/* === Simple parse_input === */
+SimpleNode* simple_parse_input(const char* input) {
+    SimpleLexer lexer = simple_lexer_new(input);
+    int count = 0;
+    SimpleToken* tokens = simple_lexer_tokenize(&lexer, &count);
+    if (!tokens) { return NULL; }
+    SimpleParser parser = simple_parser_new(tokens, count);
+    SimpleNode* node = simple_parser_parse(&parser);
+    for (int i = 0; i < count; i++) { free(tokens[i].text); }
+    free(tokens);
+    return node;
+}

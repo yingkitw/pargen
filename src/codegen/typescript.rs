@@ -25,6 +25,7 @@ impl CodeGenerator for TypeScriptGenerator {
         gen_lexer(&mut w, name, pg);
         gen_node(&mut w, name, pg);
         gen_parser(&mut w, name, pg);
+        gen_parse_input(&mut w, name);
 
         w.to_string()
     }
@@ -775,6 +776,19 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.blank();
 }
 
+/// Emit the one-call convenience entry point: lex `input`, then parse
+/// the resulting token stream.
+fn gen_parse_input(w: &mut super::CodeWriter, name: &str) {
+    w.line(&format!("/** Parse `input` end-to-end: run the lexer, then the parser. */"));
+    w.line(&format!("export function parse{}(input: string): {}Node {{", name, name));
+    w.indent();
+    w.line(&format!("const tokens = new {}Lexer(input).tokenize();", name));
+    w.line(&format!("return new {}Parser(tokens).parse();", name));
+    w.dedent();
+    w.line("}");
+    w.blank();
+}
+
 fn gen_parser_rule_fn(
     w: &mut super::CodeWriter,
     name: &str,
@@ -800,7 +814,7 @@ fn gen_parser_rule_fn(
     } else {
         w.line("switch (this.current().kind) {");
         w.indent();
-        for (i, alt) in rule.alternatives.iter().enumerate() {
+        for alt in &rule.alternatives {
             let first_elem = alt.elements.first();
             let match_arm = if let Some(elem) = first_elem {
                 match &elem.kind {
@@ -815,11 +829,7 @@ fn gen_parser_rule_fn(
                 "default:".to_string()
             };
 
-            if i == rule.alternatives.len() - 1 && match_arm != "default:" {
-                w.line("default:");
-            } else {
-                w.line(&match_arm);
-            }
+            w.line(&match_arm);
             w.indent();
             gen_parse_elements(w, name, &alt.elements, block_ids);
             w.line("return node;");

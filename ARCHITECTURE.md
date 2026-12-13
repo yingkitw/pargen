@@ -144,6 +144,19 @@ stack) and returns `LexStep::{Token, Skip, NoMatch}`. There is no
 implicit whitespace skipping: `WS: ... -> skip` rules do the work, so
 grammars without one correctly fail on whitespace.
 
+### Generated Runtime API (all targets)
+
+Every generated parser exposes a uniform two-step API —
+`{Name}Lexer::tokenize()` producing `{Name}Token`s, then
+`{Name}Parser::parse()` producing the CST root — plus a one-call
+`parse_input` convenience (`Parse{Name}` in Go, `parse{Name}` in
+TS, `parse_{snake}` in Python, `parseInput` in Java/C++,
+`{prefix}_parse_input` in C, free fn `parse_input` in Rust) that
+runs both stages. Rust's `ParseError` has a `LexError(XLexError)`
+variant so lexer failures propagate through the same `Result`; C's
+`parse_input` frees the token array after parsing (nodes strdup
+token text).
+
 ### Generated Parser Runtime (all imperative targets)
 
 Parser-rule dispatch is ordered backtracking, not first-token switch.
@@ -476,8 +489,10 @@ Tests are organized by scope:
 | `tests/integration_test.rs` | 41 | End-to-end parse + generate for all 8 targets, error cases, `parse_grammar_source_detailed`, mode helpers, semantic predicate detection, ANTLR4-compat grammar, `import`/`tokenVocab` dep resolution |
 | `tests/codegen_test.rs` | 38 | Structure verification + insta snapshots per language, mode-aware Rust codegen, visitor/listener/walker codegen (Rust target only), charset lexer regression tests, lexer-engine structure tests, trial-dispatch/block-matcher tests per target |
 | `tests/bench_smoke.rs` | 3 | Smoke-tests the public API the criterion benches depend on (`parse_grammar_source`, `parse_grammar_source_detailed`, `ProcessedGrammar::process`, `codegen::get_generator`). Ensures a regression in those APIs surfaces in `cargo test`, not only `cargo bench`. |
+| `tests/compile_check.rs` | 1 | Generates a feature-rich grammar (charsets, fragments, escapes, skip, modes, implicit literals, blocks, trial dispatch) in all 8 targets and compile-checks each with the real toolchain (`rustc`, `go build`, `tsc --strict`, `py_compile`, `javac`, `gcc`, `g++`, `node --check`); skips silently when a toolchain is absent |
+| `tests/docs_sync.rs` | 1 | Asserts every `SUPPORTED_LANGUAGES` entry and its file extension is documented in SPEC.md's target table |
 
-**218 tests total**, all run with `cargo test`.
+**223 tests total**, all run with `cargo test`.
 
 ---
 

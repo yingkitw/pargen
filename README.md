@@ -5,35 +5,83 @@
 [![Edition](https://img.shields.io/badge/edition-2024-orange.svg)](https://doc.rust-lang.org/edition-guide/editions/overview.html)
 [![GitHub](https://img.shields.io/badge/github-yingkitw%2Fpargen-181717.svg?logo=github)](https://github.com/yingkitw/pargen)
 
-A parser generator using ANTLR4 grammar syntax, outputting standalone parsers for Rust, Go, TypeScript, Python, Java, C, C++, and Tree-sitter.
+A parser generator that speaks ANTLR4 `.g4` grammar syntax and emits **standalone, runtime-free parsers** for Rust, Go, TypeScript, Python, Java, C, C++, and Tree-sitter — from a single Rust binary.
 
-## Why Pargen?
+## Why pargen
 
-You already have ANTLR4 grammars. Rewriting them for every target language — or dragging a Java runtime into every build — is friction you don't need.
+You already have `.g4` grammars. The usual options are painful: ANTLR4 drags a Java toolchain and a per-language runtime into every build; Tree-sitter needs its own `grammar.js` DSL and C runtime; LALRPOP and Pest lock you into Rust.
 
-**Pargen lets you keep your `.g4` files and ship parsers anywhere.**
+**pargen lets you keep your `.g4` files and ship parsers anywhere — no Java, no ANTLR runtime, no generated-code dependencies.**
 
-| | ANTLR4 | LALRPOP / Pest | Pargen |
-|---|---|---|---|
-| Grammar format | `.g4` (ANTLR4) | Language-specific | `.g4` (ANTLR4) |
-| Toolchain | Java + ANTLR jar | Rust only | Single Rust binary |
-| Generated runtime | ANTLR runtime per language | None | None |
-| Multi-target from one grammar | Yes (with runtime) | No (Rust only) | Yes (8 targets) |
-| Tree-sitter export | No | No | Yes |
+- **One grammar, eight targets** — write once, generate Rust *and* Go *and* TypeScript *and* Python *and* Java *and* C *and* C++ *and* a Tree-sitter `grammar.js` for editor tooling
+- **Self-contained output** — generated files have zero dependencies on pargen or ANTLR; drop them into any project and they compile
+- **Real lexer engine** — backtracking matchers, longest-match dispatch, lexer modes, fragments, `~` complements, implicit literals
+- **Real parser engine** — ordered-alternative backtracking, left-recursion elimination, FIRST/FOLLOW analysis
+- **Single binary** — `cargo install pargen`, no JVM, no plugin ecosystem
+- **MCP server** — `pargen-mcp` exposes grammar parsing/validation/generation to AI assistants over stdio
 
-**Use Pargen when you:**
+## How pargen compares
 
-- Have existing `.g4` grammars and want parsers in Rust, Go, TypeScript, or other languages without the ANTLR runtime
-- Need self-contained generated code you can drop into any project — no generated-code dependency on Pargen or ANTLR
-- Want one grammar to feed both a compiler/interpreter *and* a Tree-sitter grammar for editor tooling
-- Prefer a lightweight, `cargo install`-able tool over a Java-based code-generation pipeline
-- Want MCP integration so AI assistants can parse, validate, and generate parsers from grammar text
+| | **pargen** | ANTLR4 | Tree-sitter | LALRPOP | Pest |
+|---|---|---|---|---|---|
+| Grammar format | `.g4` (ANTLR4) | `.g4` | `grammar.js` DSL | `.lalrpop` | `.pest` |
+| Toolchain | Single Rust binary | Java + ANTLR jar | Node + tree-sitter CLI | Rust (`build.rs`) | Rust (proc macro) |
+| Generated runtime | **None** | ANTLR runtime per target | tree-sitter C runtime | None | None |
+| Targets from one grammar | **8** (incl. tree-sitter export) | Many (each needs runtime) | 1 grammar → many bindings | Rust only | Rust only |
+| Reuses existing `.g4` files | **Yes** | Yes (it is the source) | No — rewrite required | No | No |
+| Incremental / error-tolerant parsing | No (batch) | No (batch) | **Yes** (GLR, designed for editors) | No | No |
+| Semantic predicates | Detected, reported (no-op at runtime) | Enforced via target-language code | N/A | Yes | Yes |
+| Best for | Shipping `.g4`-compatible parsers to any language | Full ANTLR4 feature parity | IDE/editor syntax highlighting | Rust-only parser development | Rust-only parser development |
 
-**Reach for something else when you:**
+**Choose pargen when** you have `.g4` grammars and need parsers in languages ANTLR can't easily reach — or want to avoid the ANTLR runtime entirely. **Choose ANTLR4** when you need its full feature set (semantic predicates, channels) and don't mind the JVM. **Choose Tree-sitter** when the parser's job is live, incremental editor highlighting rather than batch compilation. **Choose LALRPOP/Pest** for greenfield Rust-only projects.
 
-- Are starting from scratch in Rust only — [LALRPOP](https://github.com/lalrpop/lalrpop) or [Pest](https://github.com/pest-parser/pest) may be a better fit
-- Need full ANTLR4 feature parity (semantic predicate enforcement, lexer channels) — Pargen detects and reports these but does not yet enforce them at runtime
-- Need incremental, error-tolerant parsing for a live editor — generate a Tree-sitter grammar with Pargen, then use Tree-sitter's runtime
+## Quickstart
+
+```bash
+# 1. Install
+cargo install --path .   # from a checkout (or `cargo install pargen` once published)
+
+# 2. Write (or reuse) a grammar
+cat > calc.g4 <<'EOF'
+grammar Calc;
+
+expr: term (('+' | '-') term)*;
+term: factor (('*' | '/') factor)*;
+factor: NUMBER | '(' expr ')';
+
+NUMBER: [0-9]+;
+WS: [ \t\r\n]+ -> skip;
+EOF
+
+# 3. Generate — one command per target
+pargen generate -g calc.g4 -l rust -o src/
+pargen generate -g calc.g4 -l typescript -o src/
+pargen generate -g calc.g4 -l treesitter -o src/
+
+# 4. Use it — Rust
+```
+
+```rust
+// src/calc_parser.rs (generated)
+let tree = calc_parser::parse_input("1 + 2 * (3 - 4)")?;
+```
+
+Every imperative target exposes the same one-call entry point:
+
+| Rust | Go | TypeScript | Python | Java | C++ | C |
+|------|----|-----------|--------|------|-----|---|
+| `parse_input(input)` | `ParseCalc(input)` | `parseCalc(input)` | `parse_calc(input)` | `CalcParser.parseInput(input)` | `CalcParser::parseInput(input)` | `calc_parse_input(input)` |
+
+Or drive the two-step API yourself (lexer → parser) when you need the token
+stream — see [Using Generated Parsers](#using-generated-parsers) below.
+
+```bash
+# Validate a grammar without generating
+pargen check -g calc.g4
+
+# Scaffold a new grammar project
+pargen init -n MyGrammar -o ./myproject
+```
 
 ## Features
 
@@ -67,49 +115,16 @@ You already have ANTLR4 grammars. Rewriting them for every target language — o
 ## Installation
 
 ```bash
-cargo install --path .
+cargo install --path .      # from a checkout
 ```
 
-## Usage
-
-### Generate a Parser
+## CLI Reference
 
 ```bash
-pargen generate -g grammar.g4 -l rust -o output/
-pargen generate -g grammar.g4 -l go -o output/
-pargen generate -g grammar.g4 -l typescript -o output/
-pargen generate -g grammar.g4 -l treesitter -o output/
-```
-
-### Validate a Grammar
-
-```bash
-pargen check -g grammar.g4
-```
-
-### Initialize a New Grammar
-
-```bash
-pargen init -n MyGrammar -o ./myproject
-```
-
-### MCP Server
-
-```bash
-pargen-mcp   # stdio transport for MCP clients
-```
-
-## Example Grammar
-
-```antlr
-grammar Calculator;
-
-expr: term (('+' | '-') term)*;
-term: factor (('*' | '/') factor)*;
-factor: NUMBER | '(' expr ')';
-
-NUMBER: [0-9]+;
-WS: [ \t\r\n]+ -> skip;
+pargen generate -g grammar.g4 -l <lang> -o output/   # lang: rust, go, typescript, python, java, c, cpp, treesitter
+pargen check -g grammar.g4                          # validate without generating
+pargen init -n MyGrammar -o ./myproject             # scaffold a new grammar
+pargen-mcp                                          # MCP server (stdio) for AI assistants
 ```
 
 ## Architecture
@@ -124,11 +139,11 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for module layout and extension points.
 
 ```bash
 cargo build
-cargo test          # 218 tests
+cargo test          # 223 tests
 
-# The crate ships two binaries (`pargen`, `pargen-mcp`), so `cargo run` needs
-# an explicit `--bin pargen` unless a `default-run` is set in Cargo.toml.
-RUST_LOG=debug cargo run --bin pargen -- generate -g path/to/grammar.g4 -l rust -o output/
+# `default-run = "pargen"` is set, so bare `cargo run --` works; use
+# `--bin pargen-mcp` for the MCP server.
+RUST_LOG=debug cargo run -- generate -g path/to/grammar.g4 -l rust -o output/
 ```
 
 ## Error Recovery
@@ -174,9 +189,26 @@ and per-mode dispatch functions. `pushMode(NAME)`, `popMode`, and
 mode state after a token matches. Call `Grammar::lexer_modes()` to list
 all modes declared in a grammar (always including `DEFAULT_MODE`).
 
-> **Rust target only.** The other 7 targets currently treat every rule as
-> belonging to the default mode — a `mode NAME;` block is parsed and
-> recorded, but the generated lexer does not switch modes at runtime.
+All imperative targets implement the mode stack (`pushMode`/`popMode`/
+`mode`) at runtime.
+
+## Using Generated Parsers
+
+Every target emits the same two-step runtime API plus a one-call
+convenience wrapper:
+
+| Step | Rust | Go | TypeScript | Python | Java | C++ | C |
+|------|------|----|-----------|--------|------|-----|---|
+| Lex | `XLexer::new(input).tokenize()` | `NewXLexer(input).Tokenize()` | `new XLexer(input).tokenize()` | `XLexer(input).tokenize()` | `new XLexer(input).tokenize()` | `XLexer(input).tokenize()` | `x_lexer_tokenize(&lx, &n)` |
+| Parse | `XParser::new(tokens).parse()` | `NewXParser(tokens).Parse()` | `new XParser(tokens).parse()` | `XParser(tokens).parse()` | `new XParser(tokens).parse()` | `XParser(tokens).parse()` | `x_parser_parse(&p)` |
+| **One call** | `parse_input(input)` | `ParseX(input)` | `parseX(input)` | `parse_x(input)` | `XParser.parseInput(input)` | `XParser::parseInput(input)` | `x_parse_input(input)` |
+
+The one-call form runs the lexer then the parser and returns the CST
+root (or the target's error type — `Result`/`error`/throw/`NULL`).
+Rust's `ParseError` gained a `LexError` variant so lexer failures
+surface through the same `Result`. The C form frees the token array
+after parsing (nodes copy token text); callers still own the returned
+`XNode*` and must `x_node_free` it.
 
 ## Visitors and Listeners (Rust target)
 

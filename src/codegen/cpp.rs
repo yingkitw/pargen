@@ -619,6 +619,17 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     }
     w.dedent();
     w.line("}");
+    w.blank();
+
+    w.line("/// Parse `input` end-to-end: run the lexer, then the parser.");
+    w.line(&format!("static std::shared_ptr<{}Node> parseInput(const std::string& input) {{", name));
+    w.indent();
+    w.line(&format!("{}Lexer lexer(input);", name));
+    w.line("auto tokens = lexer.tokenize();");
+    w.line(&format!("{}Parser parser(tokens);", name));
+    w.line("return parser.parse();");
+    w.dedent();
+    w.line("}");
     w.dedent();
     w.blank();
 
