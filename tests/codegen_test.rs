@@ -165,6 +165,21 @@ fn test_treesitter_codegen_contains_grammar_js() {
 }
 
 #[test]
+fn test_treesitter_emits_highlights_query() {
+    let grammar = parse_grammar_source(
+        "grammar HL2;\ns: STRING COMMENT ID;\nSTRING: '\"' .*? '\"';\nCOMMENT: '//' .*? '\\n';\nID: [a-z]+;\nWS: [ \\t]+ -> skip;\n",
+    )
+    .unwrap();
+    let temp_dir = tempfile::tempdir().unwrap();
+    generate(grammar, "treesitter", temp_dir.path().to_str().unwrap()).unwrap();
+
+    let scm = std::fs::read_to_string(temp_dir.path().join("hl2_highlights.scm")).unwrap();
+    assert!(scm.contains("(s_t_r_i_n_g) @string"));
+    assert!(scm.contains("(c_o_m_m_e_n_t) @comment"));
+    assert!(scm.contains("(i_d) @variable"));
+}
+
+#[test]
 fn snapshot_simple_rust() {
     insta::assert_snapshot!(generate_source("rust"));
 }

@@ -109,8 +109,17 @@ fn generate_comma_list_and_all() {
         .output()
         .unwrap();
     assert!(out.status.success(), "stderr: {}", combined(&out));
-    let count = std::fs::read_dir(&all_dir).unwrap().count();
-    assert_eq!(count, pargen::codegen::SUPPORTED_LANGUAGES.len());
+    // One main file per target; treesitter also emits a companion
+    // highlights.scm, so count primary outputs by extension instead.
+    for lang in pargen::codegen::SUPPORTED_LANGUAGES {
+        let generator = pargen::codegen::get_generator(lang).unwrap();
+        let ext = generator.file_extension();
+        assert!(
+            all_dir.join(format!("calc_parser{}", ext)).exists(),
+            "missing output for {lang}"
+        );
+    }
+    assert!(all_dir.join("calc_highlights.scm").exists());
 }
 
 #[test]

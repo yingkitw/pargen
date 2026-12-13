@@ -66,13 +66,13 @@ Each target implements the `codegen::CodeGenerator` trait. Output is written to 
 | Java | `java` | `.java` |
 | C | `c` | `.h` |
 | C++ | `cpp`, `c++`, `cplusplus` | `.hpp` |
-| Tree-sitter | `treesitter`, `tree-sitter` | `.js` |
+| Tree-sitter | `treesitter`, `tree-sitter` | `.js` (+ `<name>_highlights.scm` query file) |
 
 The C and C++ targets emit a single header-only file containing both the lexer and the parser. The Tree-sitter target emits a `grammar.js` module (named `{grammar}_parser.js`).
 
 ## Quality Bar
 
-- All changes must pass `cargo test` (currently 288 tests).
+- All changes must pass `cargo test` (currently 289 tests).
 - New codegen targets require integration tests in `tests/`.
 - New lexer/parser behavior requires unit tests alongside the component.
 - Public API changes must be reflected in `README.md` and `ARCHITECTURE.md`.

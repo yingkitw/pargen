@@ -15,6 +15,12 @@ pub trait CodeGenerator {
     fn lang_name(&self) -> &str;
     fn file_extension(&self) -> &str;
     fn generate(&self, grammar: &ProcessedGrammar) -> String;
+    /// Additional files to write alongside the main output (filename,
+    /// content). Used by targets that emit companion artifacts, e.g.
+    /// tree-sitter `.scm` query files.
+    fn extra_files(&self, _grammar: &ProcessedGrammar) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 /// Canonical target-language names, in display order. Aliases
@@ -50,6 +56,11 @@ pub fn generate_output(grammar: &ProcessedGrammar, lang: &str, output_dir: &Path
     let output_path = output_dir.join(&filename);
     std::fs::write(&output_path, &code)?;
     tracing::info!("Generated {} parser: {}", generator.lang_name(), output_path.display());
+    for (filename, content) in generator.extra_files(grammar) {
+        let extra_path = output_dir.join(&filename);
+        std::fs::write(&extra_path, &content)?;
+        tracing::info!("Generated {} companion file: {}", generator.lang_name(), extra_path.display());
+    }
     Ok(())
 }
 
