@@ -44,8 +44,6 @@ fn gen_token_enum(w: &mut super::CodeWriter, name: &str, tokens: &[String], pg: 
     w.line(&format!("pub enum {}TokenKind {{", name));
     w.indent();
     for tok in tokens {
-        if *tok == pg.grammar.rules.iter().find(|r| r.is_lexer_rule()).map(|r| r.name.clone()).unwrap_or_default() {
-        }
         w.line(&format!("{},", tok));
     }
     for implicit in &pg.implicit_tokens {
@@ -1009,7 +1007,7 @@ fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule, pg: &
             None => trial(w),
         }
     }
-    w.line(&format!("Err(best_err.unwrap_or_else(|| {{"));
+    w.line("Err(best_err.unwrap_or_else(|| {");
     w.indent();
     w.line("let cur = self.current();");
     w.line(&format!("{}ParseError::UnexpectedToken(cur.kind, cur.text.clone(), cur.line, cur.col)", name));

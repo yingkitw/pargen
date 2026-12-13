@@ -128,7 +128,7 @@ fn test_codegen_all_languages_for_simple_grammar() {
     let path = temp_dir.path().to_str().unwrap();
 
     for lang in ["rust", "go", "typescript", "python", "java", "c", "cpp", "treesitter"] {
-        generate(grammar.clone(), lang, path).expect(&format!("Failed to generate {lang}"));
+        generate(grammar.clone(), lang, path).unwrap_or_else(|_| panic!("Failed to generate {lang}"));
     }
 }
 
@@ -233,7 +233,7 @@ fn test_other_targets_still_generate_with_modes() {
     let temp_dir = tempfile::tempdir().unwrap();
     let path = temp_dir.path().to_str().unwrap();
     for lang in ["go", "typescript", "python", "java", "c", "cpp", "treesitter"] {
-        generate(grammar.clone(), lang, path).expect(&format!("{lang} failed with modes grammar"));
+        generate(grammar.clone(), lang, path).unwrap_or_else(|_| panic!("{lang} failed with modes grammar"));
     }
 }
 

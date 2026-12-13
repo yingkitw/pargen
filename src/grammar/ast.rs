@@ -54,11 +54,10 @@ impl Grammar {
                 named.insert(m.clone());
             }
             for cmd in &rule.commands {
-                if matches!(cmd.name.as_str(), "pushMode" | "mode") {
-                    if let Some(arg) = &cmd.arg {
+                if matches!(cmd.name.as_str(), "pushMode" | "mode")
+                    && let Some(arg) = &cmd.arg {
                         named.insert(arg.clone());
                     }
-                }
             }
         }
         let mut out = vec![DEFAULT_MODE.to_string()];
@@ -238,7 +237,7 @@ pub struct Rule {
 
 impl Rule {
     pub fn is_lexer_rule(&self) -> bool {
-        self.is_fragment || self.name.chars().next().map_or(false, |c| c.is_uppercase())
+        self.is_fragment || self.name.chars().next().is_some_and(|c| c.is_uppercase())
     }
 
     pub fn is_parser_rule(&self) -> bool {

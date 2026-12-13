@@ -181,9 +181,7 @@ fn gen_lexer(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
     w.line(&format!("case {}LexStepNoMatch:", name));
     w.indent();
     w.line("c := l.input[l.pos]");
-    w.line(&format!(
-        "return nil, fmt.Errorf(\"unexpected character %c at line %d col %d\", c, l.line, l.col)"
-    ));
+    w.line("return nil, fmt.Errorf(\"unexpected character %c at line %d col %d\", c, l.line, l.col)");
     w.dedent();
     w.dedent();
     w.line("}");
@@ -680,7 +678,7 @@ fn gen_mode_dispatch(
         w.indent();
         w.line("if l.pos > sp && l.pos > bestEnd {");
         w.indent();
-        w.line(&format!("bestEnd = l.pos"));
+        w.line("bestEnd = l.pos");
         w.line(&format!("bestIdx = {}", idx));
         w.line("bl = l.line");
         w.line("bc = l.col");
@@ -947,7 +945,7 @@ fn gen_parser_rule_fn(
             w.line("default:");
             w.indent();
             w.line("cur := p.current()");
-            w.line(&format!("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)"));
+            w.line("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)");
             w.dedent();
         }
         w.dedent();
@@ -1040,7 +1038,7 @@ fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     }
     w.line("if bestErr != nil { return nil, bestErr }");
     w.line("cur := p.current()");
-    w.line(&format!("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)"));
+    w.line("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)");
     w.dedent();
     w.line("}");
     w.blank();
@@ -1132,7 +1130,7 @@ fn gen_parse_elements(
                 w.line(&format!("if !p.blk{}(node) {{", id));
                 w.indent();
                 w.line("cur := p.current()");
-                w.line(&format!("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)"));
+                w.line("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)");
                 w.dedent();
                 w.line("}");
                 w.line("for {");
@@ -1151,7 +1149,7 @@ fn gen_parse_elements(
                     w.line(&format!("if !p.blk{}(node) {{", id));
                     w.indent();
                     w.line("cur := p.current()");
-                    w.line(&format!("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)"));
+                    w.line("return nil, fmt.Errorf(\"unexpected token %v at line %d\", cur.Kind, cur.Line)");
                     w.dedent();
                     w.line("}");
                 }

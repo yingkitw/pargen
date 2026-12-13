@@ -58,14 +58,10 @@ impl G4Parser {
             kind = GrammarKind::Parser;
         }
 
-        if self.expect_recover(G4TokenKind::Grammar, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::Grammar, diagnostics)?;
         let name_tok = self.expect_recover(G4TokenKind::Id, diagnostics)?;
         let name = name_tok.text;
-        if self.expect_recover(G4TokenKind::Semi, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::Semi, diagnostics)?;
 
         let mut grammar = Grammar {
             name,
@@ -167,17 +163,11 @@ impl G4Parser {
         grammar: &mut Grammar,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<()> {
-        if self.expect_recover(G4TokenKind::Options, diagnostics).is_none() {
-            return None;
-        }
-        if self.expect_recover(G4TokenKind::Lbrace, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::Options, diagnostics)?;
+        self.expect_recover(G4TokenKind::Lbrace, diagnostics)?;
         while self.peek_kind() != G4TokenKind::Rbrace && !self.at_end() {
             let key = self.expect_recover(G4TokenKind::Id, diagnostics)?;
-            if self.expect_recover(G4TokenKind::Assign, diagnostics).is_none() {
-                return None;
-            }
+            self.expect_recover(G4TokenKind::Assign, diagnostics)?;
             let value = match self.peek_kind() {
                 G4TokenKind::Id | G4TokenKind::StringLit | G4TokenKind::IntLit => {
                     self.advance().text
@@ -191,9 +181,7 @@ impl G4Parser {
                     return None;
                 }
             };
-            if self.expect_recover(G4TokenKind::Semi, diagnostics).is_none() {
-                return None;
-            }
+            self.expect_recover(G4TokenKind::Semi, diagnostics)?;
             grammar.options.insert(key.text, value);
         }
         self.expect_recover(G4TokenKind::Rbrace, diagnostics)?;
@@ -205,12 +193,8 @@ impl G4Parser {
         grammar: &mut Grammar,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<()> {
-        if self.expect_recover(G4TokenKind::Tokens, diagnostics).is_none() {
-            return None;
-        }
-        if self.expect_recover(G4TokenKind::Lbrace, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::Tokens, diagnostics)?;
+        self.expect_recover(G4TokenKind::Lbrace, diagnostics)?;
         while self.peek_kind() != G4TokenKind::Rbrace && !self.at_end() {
             let id = self.expect_recover(G4TokenKind::Id, diagnostics)?;
             grammar.token_specs.push(id.text);
@@ -225,12 +209,8 @@ impl G4Parser {
         grammar: &mut Grammar,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<()> {
-        if self.expect_recover(G4TokenKind::Channels, diagnostics).is_none() {
-            return None;
-        }
-        if self.expect_recover(G4TokenKind::Lbrace, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::Channels, diagnostics)?;
+        self.expect_recover(G4TokenKind::Lbrace, diagnostics)?;
         while self.peek_kind() != G4TokenKind::Rbrace && !self.at_end() {
             let id = self.expect_recover(G4TokenKind::Id, diagnostics)?;
             grammar.channel_specs.push(id.text);
@@ -245,9 +225,7 @@ impl G4Parser {
         grammar: &mut Grammar,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<()> {
-        if self.expect_recover(G4TokenKind::Import, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::Import, diagnostics)?;
         loop {
             if let Some(tok) = self.expect_recover(G4TokenKind::Id, diagnostics) {
                 if !grammar.imports.contains(&tok.text) {
@@ -269,9 +247,7 @@ impl G4Parser {
         grammar: &mut Grammar,
         diagnostics: &mut Vec<Diagnostic>,
     ) -> Option<()> {
-        if self.expect_recover(G4TokenKind::At, diagnostics).is_none() {
-            return None;
-        }
+        self.expect_recover(G4TokenKind::At, diagnostics)?;
         // Scope names like `parser`/`lexer` in `@parser::members` lex as
         // keyword tokens, not Id — accept them alongside plain identifiers.
         let scope = if matches!(
@@ -341,7 +317,7 @@ impl G4Parser {
 
         let name_tok = self.expect_recover(G4TokenKind::Id, diagnostics)?;
         let name = name_tok.text;
-        let is_lexer = is_fragment || name.chars().next().map_or(false, |c| c.is_uppercase());
+        let is_lexer = is_fragment || name.chars().next().is_some_and(|c| c.is_uppercase());
 
         let mut return_type = None;
         let mut locals_decl = None;
@@ -369,11 +345,8 @@ impl G4Parser {
 
             if self.peek_kind() == G4TokenKind::Throws {
                 self.advance();
-                loop {
-                    match self.expect_recover(G4TokenKind::Id, diagnostics) {
-                        Some(t) => throws.push(t.text),
-                        None => break,
-                    }
+                while let Some(t) = self.expect_recover(G4TokenKind::Id, diagnostics) {
+                    throws.push(t.text);
                     if self.match_kind(G4TokenKind::Comma).is_none() {
                         break;
                     }
@@ -736,7 +709,7 @@ impl G4Parser {
         }
 
         let name = self.expect(G4TokenKind::Id)?.text;
-        let is_lexer = is_fragment || name.chars().next().map_or(false, |c| c.is_uppercase());
+        let is_lexer = is_fragment || name.chars().next().is_some_and(|c| c.is_uppercase());
 
         let mut return_type = None;
         let mut locals_decl = None;
@@ -921,7 +894,7 @@ impl G4Parser {
             }
             G4TokenKind::Id => {
                 let tok = self.advance();
-                let kind = if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
+                let kind = if tok.text.chars().next().is_some_and(|c| c.is_uppercase()) {
                     ElementKind::TokenRef(tok.text)
                 } else {
                     ElementKind::RuleRef(tok.text)
@@ -974,7 +947,7 @@ impl G4Parser {
             }
             G4TokenKind::Id => {
                 let tok = self.advance();
-                let k = if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
+                let k = if tok.text.chars().next().is_some_and(|c| c.is_uppercase()) {
                     ElementKind::TokenRef(tok.text)
                 } else {
                     ElementKind::RuleRef(tok.text)
@@ -1134,7 +1107,7 @@ impl G4Parser {
         let mut label = None;
         if self.peek_kind() == G4TokenKind::Id {
             let next = self.tokens.get(self.pos + 1);
-            if next.map_or(false, |t| {
+            if next.is_some_and(|t| {
                 t.kind == G4TokenKind::Assign || t.kind == G4TokenKind::PlusAssign
             }) {
                 label = Some(self.advance().text);
@@ -1148,7 +1121,7 @@ impl G4Parser {
         let kind = match self.peek_kind() {
             G4TokenKind::Id => {
                 let tok = self.advance();
-                if tok.text.chars().next().map_or(false, |c| c.is_uppercase()) {
+                if tok.text.chars().next().is_some_and(|c| c.is_uppercase()) {
                     ElementKind::TokenRef(tok.text)
                 } else {
                     ElementKind::RuleRef(tok.text)
@@ -1243,11 +1216,10 @@ fn charset_char(chars: &[char], i: usize) -> (char, usize) {
                     }
                 }
             }
-            if ok {
-                if let Some(ch) = char::from_u32(value) {
+            if ok
+                && let Some(ch) = char::from_u32(value) {
                     return (ch, start + digits);
                 }
-            }
         }
     }
     (e, i + 2)

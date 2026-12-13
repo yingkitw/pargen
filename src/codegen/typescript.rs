@@ -740,10 +740,10 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
 
     w.line(&format!("private expect(kind: {}TokenKind): {}Token {{", name, name));
     w.indent();
-    w.line(&format!("const tok = this.matchToken(kind);"));
+    w.line("const tok = this.matchToken(kind);");
     w.line("if (!tok) {");
     w.indent();
-    w.line(&format!("const cur = this.current();"));
+    w.line("const cur = this.current();");
     w.line("throw new Error(`Unexpected token ${cur.kind} ('${cur.text}') at line ${cur.line} col ${cur.col}`);");
     w.dedent();
     w.line("}");
@@ -782,7 +782,7 @@ fn gen_parser(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) {
 /// Emit the one-call convenience entry point: lex `input`, then parse
 /// the resulting token stream.
 fn gen_parse_input(w: &mut super::CodeWriter, name: &str) {
-    w.line(&format!("/** Parse `input` end-to-end: run the lexer, then the parser. */"));
+    w.line("/** Parse `input` end-to-end: run the lexer, then the parser. */");
     w.line(&format!("export function parse{}(input: string): {}Node {{", name, name));
     w.indent();
     w.line(&format!("const tokens = new {}Lexer(input).tokenize();", name));

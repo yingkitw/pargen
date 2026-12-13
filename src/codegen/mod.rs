@@ -90,8 +90,11 @@ impl CodeWriter {
         }
     }
 
-    fn to_string(&self) -> String {
-        self.lines.join("\n")
+}
+
+impl std::fmt::Display for CodeWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.lines.join("\n"))
     }
 }
 

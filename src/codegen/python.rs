@@ -80,7 +80,7 @@ fn gen_lexer_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     let block_ids = &block_ids;
     let modes = pg.grammar.lexer_modes();
 
-    w.line(&format!("class _LExStep(Enum):"));
+    w.line("class _LExStep(Enum):");
     w.indent();
     w.line("NoMatch = auto()");
     w.line("Skip = auto()");
@@ -122,7 +122,7 @@ fn gen_lexer_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.dedent();
     w.line("elif step == _LExStep.NoMatch:");
     w.indent();
-    w.line(&format!("raise ValueError(f'Unexpected character {{self.input[self.pos]!r}} at line {{self.line}} col {{self.col}}')"));
+    w.line("raise ValueError(f'Unexpected character {self.input[self.pos]!r} at line {self.line} col {self.col}')");
     w.dedent();
     w.dedent();
     w.blank();
@@ -560,7 +560,7 @@ fn gen_mode_dispatch(
         w.indent();
         w.line("if self.pos > sp and self.pos > best_end:");
         w.indent();
-        w.line(&format!("best_end = self.pos"));
+        w.line("best_end = self.pos");
         w.line(&format!("best_idx = {}", idx));
         w.line("bl = self.line");
         w.line("bc = self.col");
@@ -707,7 +707,7 @@ fn gen_parser_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar
     w.line("tok = self._match(kind)");
     w.line("if tok is not None: return tok");
     w.line("cur = self._current()");
-    w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} (\"{{cur.text}}\") at line {{cur.line}} col {{cur.col}}')"));
+    w.line("raise ValueError(f'Unexpected token {cur.kind} (\"{cur.text}\") at line {cur.line} col {cur.col}')");
     w.dedent();
     w.blank();
 
@@ -786,7 +786,7 @@ fn gen_parser_rule_fn(
         }
         w.line("else:");
         w.indent();
-        w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+        w.line("raise ValueError(f'Unexpected token {cur.kind} at line {cur.line}')");
         w.dedent();
     }
 
@@ -876,7 +876,7 @@ fn gen_parser_trial_fn(w: &mut super::CodeWriter, name: &str, rule: &Rule) {
     w.line("raise best_err");
     w.dedent();
     w.line("cur = self._current()");
-    w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+    w.line("raise ValueError(f'Unexpected token {cur.kind} at line {cur.line}')");
     w.dedent();
     w.blank();
 }
@@ -969,7 +969,7 @@ fn gen_parse_elements(
                 w.line(&format!("if not self._blk{}(node):", id));
                 w.indent();
                 w.line("cur = self._current()");
-                w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+                w.line("raise ValueError(f'Unexpected token {cur.kind} at line {cur.line}')");
                 w.dedent();
                 w.line("while True:");
                 w.indent();
@@ -986,7 +986,7 @@ fn gen_parse_elements(
                     w.line(&format!("if not self._blk{}(node):", id));
                     w.indent();
                     w.line("cur = self._current()");
-                    w.line(&format!("raise ValueError(f'Unexpected token {{cur.kind}} at line {{cur.line}}')"));
+                    w.line("raise ValueError(f'Unexpected token {cur.kind} at line {cur.line}')");
                     w.dedent();
                 }
             }

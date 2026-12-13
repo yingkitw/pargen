@@ -676,14 +676,11 @@ impl G4Lexer {
             '$' => G4TokenKind::Dollar,
             '^' => G4TokenKind::Caret,
             '>' => G4TokenKind::Rbrack,
-            '-' => {
-                if self.peek_at(1) == Some('>') {
+            '-'
+                if self.peek_at(1) == Some('>') => {
                     self.advance();
                     G4TokenKind::Rarrow
-                } else {
-                    return Err(crate::core::Error::lexer(self.line, self.col, format!("Unexpected character '{}'", c)));
                 }
-            }
             _ => {
                 return Err(crate::core::Error::lexer(self.line, self.col, format!("Unexpected character '{}'", c)));
             }

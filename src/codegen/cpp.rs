@@ -124,7 +124,7 @@ fn gen_lexer_class(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.line("if (r.step == LexStep::Token) { tokens.push_back(*r.token); }");
     w.line("else if (r.step == LexStep::NoMatch) {");
     w.indent();
-    w.line(&format!("throw std::runtime_error(\"Unexpected character at line \" + std::to_string(line_) + \" col \" + std::to_string(col_));"));
+    w.line("throw std::runtime_error(\"Unexpected character at line \" + std::to_string(line_) + \" col \" + std::to_string(col_));");
     w.dedent();
     w.line("}");
     w.dedent();
@@ -716,7 +716,7 @@ fn gen_parser_rule_fn(
         gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line("return node;");
     } else {
-        w.line(&format!("switch (current().kind) {{"));
+        w.line("switch (current().kind) {");
         w.indent();
         for alt in &rule.alternatives {
             let first_elem = alt.elements.first();
@@ -904,7 +904,7 @@ fn gen_parse_elements(
         match &elem.kind {
             ElementKind::TokenRef(tok) => {
                 let tok = eof_aware_token(tok, "Eof");
-                w.line(&format!("{{ auto& t = expect({}TokenKind::{});", name, cpp_token_ident(&eof_aware_token(tok, "Eof").to_string())));
+                w.line(&format!("{{ auto& t = expect({}TokenKind::{});", name, cpp_token_ident(eof_aware_token(tok, "Eof"))));
                 w.line(&format!("  auto tn = std::make_shared<{}Node>(\"Token\"); tn->text = t.text; node->add_child(tn); }}", name));
             }
             ElementKind::StringLiteral(lit) => {

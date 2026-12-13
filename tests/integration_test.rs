@@ -448,7 +448,7 @@ WS: [ \t\n]+ -> skip;
 #[test]
 fn test_channel_info_is_serializable() {
     // ChannelInfo derives Serialize/Deserialize — confirm round-trip via JSON.
-    let channel_specs = vec!["HIDDEN".to_string()];
+    let channel_specs = ["HIDDEN".to_string()];
     let channel_json = serde_json::json!({
         "name": "HIDDEN",
         "assigned_rules": vec!["COMMENT"],

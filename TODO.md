@@ -285,6 +285,9 @@ Compared against ANTLR4, LALRPOP, Pest, and Tree-sitter. Prioritized by competit
 - [ ] **WASM codegen target** — Enable browser-based grammar playgrounds (competitive with Ohm.js / Peggy).
 - [ ] **Swift / C# codegen targets** — ANTLR's strongest ecosystems beyond what pargen already covers.
 - [ ] **Grammar diff / migration tool** — Convert between ANTLR4 and Tree-sitter grammars bidirectionally (pargen already does ANTLR → Tree-sitter one-way).
+- [ ] **grammars-v4 conformance corpus** — Run `pargen check`/`generate` over the antlr/grammars-v4 collection and track per-grammar success rate. The same corpus ANTLR itself is tested against — the strongest real-world compatibility signal pargen can produce, and it feeds directly into benchmark comparisons.
+- [ ] **Resource limits in generated parsers** — SyntaxIR ships compute/nesting limits and cancellation on by default. Pargen's recursive-descent output can stack-overflow on deeply nested input (`expr: '(' expr ')'` with 10k parens). A configurable depth cap (error, not crash) is cheap insurance for untrusted input.
+- [ ] **Error-tolerant partial CST** — Tree-sitter produces a tree for *any* input (error nodes); pargen's generated parsers return `Err` on first failure. A tolerant mode emitting a partial CST through errors would open editor-adjacent uses without requiring the tree-sitter target. (Distinct from the `.g4` front-end recovery already shipped.)
 
 ### Lower Priority / Exploratory
 
@@ -305,12 +308,12 @@ Evidence-based scoring (0–5 per dimension, /30 total). Measured via `cargo llv
 |---|---|---|
 | Correctness & coverage | 4→5 | 280 tests green. Coverage now: `ast.rs` 96.5%, `lexer.rs` 87.7%, `parser.rs` 79.7%, `mcp.rs` 90.6%, `main.rs` 82.6% regions. Added 27 unit tests for grammar front-end helpers (charset_char escapes, rule modifiers/clauses, action scopes, charset/command helpers, string-literal + action-block lexing, bracket depth). Bug found+fixed: `@parser::members`-style scoped actions rejected `parser`/`lexer` keyword scopes in both strict and recover parse paths |
 | Generated-code fidelity | 3 → **5** | Was: compile-checked all 8 targets but only Rust functionally run. Fixed this iteration: `tests/functional_check.rs` runs generated parsers in Go/TS/Python/Java/C/C++ (Rust via `pargen parse` test) — all accept valid + reject invalid input |
-| Maintainability | 3 | ~70 pre-existing clippy warnings (`useless_format` ×37 etc.); codegen files 1000–1400 lines each |
+| Maintainability | 3→4 | `cargo clippy --fix` + 2 manual fixes → **0 warnings** (was ~72: useless_format ×37, collapsible_if, map_or, ?-operator). Also removed a dead `*tok == ...` comparison in rust.rs token enum gen. Codegen files still 1000–1400 lines each |
 | Docs alignment | 5 | Full md audit this session + `tests/docs_sync.rs` guard |
 | Wiring & ergonomics | 4 | CLI (generate/check/init/parse), 5 MCP tools, lib API, `default-run` |
 | Footprint | 4 | ~95 deps (rmcp/tokio dominate); release bins ~1.6 MB |
 
-**Total: ~26/30.** Fixed this pass: `mcp.rs` 0%→tested (startup-crash bug), `main.rs` CLI e2e, grammar front-end unit coverage (ast 96%/lexer 88%/parser 80%). Remaining: deep parser recovery branches (~20% of parser.rs); clippy cleanup deferred per Mature Module Policy.
+**Total: ~27/30.** Fixed this pass: `mcp.rs` 0%→tested (startup-crash bug), `main.rs` CLI e2e, grammar front-end unit coverage (ast 96%/lexer 88%/parser 80%). Remaining: deep parser recovery branches (~20% of parser.rs); clippy cleanup done — 0 warnings.
 
 ---
 

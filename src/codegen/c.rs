@@ -48,7 +48,7 @@ impl CodeGenerator for CGenerator {
 }
 
 fn gen_token_enum(w: &mut super::CodeWriter, name: &str, tokens: &[String], pg: &ProcessedGrammar) {
-    w.line(&format!("typedef enum {{", ));
+    w.line("typedef enum {");
     w.indent();
     for tok in tokens {
         w.line(&format!("{}_Token_{},", name, tok));
@@ -65,7 +65,7 @@ fn gen_token_enum(w: &mut super::CodeWriter, name: &str, tokens: &[String], pg: 
 }
 
 fn gen_token_struct(w: &mut super::CodeWriter, name: &str) {
-    w.line(&format!("typedef struct {{"));
+    w.line("typedef struct {");
     w.indent();
     w.line(&format!("{}TokenKind kind;", name));
     w.line("char* text;");
@@ -90,7 +90,7 @@ fn gen_node_struct(w: &mut super::CodeWriter, name: &str) {
 }
 
 fn gen_lexer_decl(w: &mut super::CodeWriter, name: &str) {
-    w.line(&format!("typedef struct {{"));
+    w.line("typedef struct {");
     w.indent();
     w.line("const char* input;");
     w.line("int pos;");
@@ -109,7 +109,7 @@ fn gen_lexer_decl(w: &mut super::CodeWriter, name: &str) {
 }
 
 fn gen_parser_decl(w: &mut super::CodeWriter, name: &str) {
-    w.line(&format!("typedef struct {{"));
+    w.line("typedef struct {");
     w.indent();
     w.line(&format!("{}Token* tokens;", name));
     w.line("int count;");
@@ -281,7 +281,7 @@ fn gen_lexer_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar) 
     w.dedent();
     w.line("} else if (r.step == 0) {");
     w.indent();
-    w.line(&format!("fprintf(stderr, \"Unexpected character '%c' at line %d col %d\\n\", lexer->input[lexer->pos], lexer->line, lexer->col);"));
+    w.line("fprintf(stderr, \"Unexpected character '%c' at line %d col %d\\n\", lexer->input[lexer->pos], lexer->line, lexer->col);");
     w.line("free(tokens); return NULL;");
     w.dedent();
     w.line("}");
@@ -927,10 +927,10 @@ fn gen_parser_impl(w: &mut super::CodeWriter, name: &str, pg: &ProcessedGrammar)
     w.blank();
 
     for rule in &all_parser_rules {
-        gen_parser_rule_fn(w, name, rule, &pblock_ids);
+        gen_parser_rule_fn(w, name, rule, pblock_ids);
     }
 
-    gen_parser_block_fns(w, name, &pblocks, &pblock_ids);
+    gen_parser_block_fns(w, name, &pblocks, pblock_ids);
 
     w.line(&format!("void {}_node_free({}Node* node) {{", prefix, name));
     w.indent();
@@ -995,7 +995,7 @@ fn gen_parser_rule_fn(
         gen_parse_elements(w, name, &rule.alternatives[0].elements, block_ids);
         w.line("return node;");
     } else {
-        w.line(&format!("switch (parser_current(p)->kind) {{"));
+        w.line("switch (parser_current(p)->kind) {");
         w.indent();
         for alt in &rule.alternatives {
             let first_elem = alt.elements.first();

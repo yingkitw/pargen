@@ -30,13 +30,11 @@ pub fn eliminate_left_recursion(rules: &[Rule]) -> Vec<Rule> {
 
 fn has_direct_left_recursion(rule: &Rule) -> bool {
     for alt in &rule.alternatives {
-        if let Some(first) = alt.elements.first() {
-            if let ElementKind::RuleRef(name) = &first.kind {
-                if name == &rule.name {
+        if let Some(first) = alt.elements.first()
+            && let ElementKind::RuleRef(name) = &first.kind
+                && name == &rule.name {
                     return true;
                 }
-            }
-        }
     }
     false
 }
@@ -50,14 +48,13 @@ fn transform_direct_left_recursion(rule: &Rule) -> Vec<Rule> {
             base_alts.push(alt.clone());
             continue;
         }
-        if let ElementKind::RuleRef(name) = &alt.elements.first().unwrap().kind {
-            if name == &rule.name {
+        if let ElementKind::RuleRef(name) = &alt.elements.first().unwrap().kind
+            && name == &rule.name {
                 let suffix: Vec<Element> = alt.elements[1..].to_vec();
                 let label = alt.label.clone();
                 recursive_alts.push((label.unwrap_or_default(), suffix));
                 continue;
             }
-        }
         base_alts.push(alt.clone());
     }
 
@@ -124,9 +121,9 @@ fn eliminate_indirect_lr(
             new_alts.push(alt.clone());
             continue;
         }
-        if let ElementKind::RuleRef(name) = &alt.elements.first().unwrap().kind {
-            if processed_names.contains(name) {
-                if let Some(other_rule) = all_rules.iter().find(|r| r.name == *name) {
+        if let ElementKind::RuleRef(name) = &alt.elements.first().unwrap().kind
+            && processed_names.contains(name)
+                && let Some(other_rule) = all_rules.iter().find(|r| r.name == *name) {
                     for other_alt in &other_rule.alternatives {
                         let mut new_elems: Vec<Element> = Vec::new();
                         new_elems.extend(other_alt.elements.iter().cloned());
@@ -136,8 +133,6 @@ fn eliminate_indirect_lr(
                     }
                     continue;
                 }
-            }
-        }
         new_alts.push(alt.clone());
     }
 
@@ -244,7 +239,7 @@ mod tests {
             ]),
         ];
         let result = eliminate_left_recursion(&rules);
-        assert!(result.len() >= 1);
+        assert!(!result.is_empty());
     }
 
     #[test]
@@ -262,7 +257,7 @@ mod tests {
         // suffix should have 3 alternatives: PLUS term suffix, MINUS term suffix, empty
         assert_eq!(suffix_rule.alternatives.len(), 3);
         assert!(expr_rule.alternatives.iter().all(|alt| {
-            alt.elements.last().map_or(false, |e| matches!(e.kind, ElementKind::RuleRef(ref n) if n == "ExprSuffix"))
+            alt.elements.last().is_some_and(|e| matches!(e.kind, ElementKind::RuleRef(ref n) if n == "ExprSuffix"))
         }));
     }
 

@@ -92,7 +92,7 @@ fn gen_rule(w: &mut super::CodeWriter, rule: &Rule) {
         for (i, alt) in rule.alternatives.iter().enumerate() {
             let body = gen_alternative_body(alt);
             if i == rule.alternatives.len() - 1 {
-                w.line(&format!("{}", body));
+                w.line(&body.to_string());
             } else {
                 w.line(&format!("{},", body));
             }
