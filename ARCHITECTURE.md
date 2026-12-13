@@ -34,13 +34,12 @@ src/
 ├── codegen/
 │   ├── mod.rs          — CodeGenerator trait, SUPPORTED_LANGUAGES, CodeWriter,
 │   │                    get_generator, generate_output, shared naming/dispatch helpers
-│   ├── rust.rs         — RustGenerator
-│   ├── go.rs           — GoGenerator
-│   ├── typescript.rs   — TypeScriptGenerator
-│   ├── python.rs       — PythonGenerator
-│   ├── java.rs         — JavaGenerator
-│   ├── c.rs            — CGenerator
-│   ├── cpp.rs          — CppGenerator
+│   ├── rust.rs         — RustGenerator (orchestrator only)
+│   │   ├── rust/lexer_emit.rs   — token enum/struct, lexer, block matchers, mode dispatch
+│   │   └── rust/parser_emit.rs  — CST node + to_json, parser, visitor/listener/walker, errors
+│   ├── go.rs / typescript.rs / python.rs / java.rs / c.rs / cpp.rs
+│   │                    — same split: <lang>.rs orchestrator + <lang>/lexer_emit.rs
+│   │                      + <lang>/parser_emit.rs per target
 │   └── treesitter.rs   — TreeSitterGenerator (grammar.js + highlights.scm)
 ├── html_doc.rs         — self-contained HTML grammar browser for `pargen visualize`
 ├── mcp.rs              — MCP server tools (parse, validate, generate, inspect)
